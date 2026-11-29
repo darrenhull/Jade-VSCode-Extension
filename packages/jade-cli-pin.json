@@ -1,6 +1,6 @@
 {
-  "version": "0.11.14",
-  "tag": "v0.11.14",
-  "distributionSha256": "fafa50cfbcc3ea0b4e9485e4165d13a701fa0dbfb055816b237c435d823f83a5",
-  "sha256": "4fc9dcd71581408553355d61670f09304f50b3e6f9794d26b4e5afdc4d0d6c80"
+  "distributionSha256": "051ec6da11c3cf1fe67744140890d86aeb489dd78dd5a9cb2c01393a5e80baab",
+  "tag": "v0.11.15",
+  "version": "0.11.15",
+  "sha256": "06cd8199d0b55df618dcb367d55650e63a0ed3dbd455586a29993b846f3d7f7d"
 }
