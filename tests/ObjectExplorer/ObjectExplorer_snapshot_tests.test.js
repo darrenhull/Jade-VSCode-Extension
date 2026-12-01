@@ -199,3 +199,22 @@ test("inspection status bar follows explicit native session target changes",asyn
  const s=setup();try{await s.connect();const changing=s.controller.session.select("working");s.clients[0].finishClose();await changing;assert.match(s.statuses[0].text,/Working/);
  }finally{await s.cleanup();}
 });
+
+test("instance source action uses the original inspection project and direct JOX opener", async () => {
+  const opened = [];
+  const s = setup({ openClassSource: async selection => {
+    opened.push(selection);
+    return { opened: true, uri: "file:///C:/workspace/schemas/Pets/types/Fish.jox" };
+  } });
+  try {
+    await s.connect();
+    await s.commands.get("jadeNative.inspectObject")(oid(10));
+    assert.deepEqual(opened, [], "inspection must not open a source tab automatically");
+    const data = latest(s.panels[0]);
+    s.commands.set("jadeNative.findSourceClass", () => assert.fail("Direct JOX source must not prepare the full catalogue"));
+    await s.panels[0].receive({ command: "source" });
+    assert.deepEqual(opened, [{ schema: "Pets", className: "Fish", projectRoot: data.connection.projectRoot }]);
+  } finally {
+    await s.cleanup();
+  }
+});

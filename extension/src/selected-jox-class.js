@@ -20,8 +20,8 @@ const typeTags = new Set(['Class', 'GUIClass', 'CollClass', 'JadeImportedClass',
   'JadeWebServicesClass', 'JadeWebServiceConsumerClass', 'JadeWebServiceProviderClass',
   'JadeWebServiceSoapHeaderClass']);
 const MAX_BYTES = 32 * 1024 * 1024;
-const MAX_ANCESTORS = 64;
-const MAX_LOOKUPS = 256;
+const MAX_ANCESTORS = 255;
+const MAX_LOOKUPS = 768, MAX_CACHE_ENTRIES = 256;
 
 function contained(parent, child) {
   const relative = path.relative(parent, child);
@@ -61,35 +61,69 @@ async function sourceRoot(projectRoot, config) {
   return directory;
 }
 
-async function readSavedFile(directory, relativeParts) {
+function createSavedClassCache() {
+  return { entries: new Map(), bytes: 0 };
+}
+
+function clearCacheEntry(cache, key) {
+  if (cache?.entries.has(key)) {
+    cache.bytes -= cache.entries.get(key).size;
+    cache.entries.delete(key);
+  }
+}
+
+function signature(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function readSavedFile(directory, relativeParts, { cache, observed } = {}, decode) {
+  const key = path.join(directory, ...relativeParts);
+  observed?.add(key);
+  let stat;
   let selected = directory;
   try {
     for (const [index, component] of relativeParts.entries()) {
       selected = path.join(selected, component);
-      const entry = await fs.lstat(selected);
+      const entry = await fs.lstat(selected, { bigint: true });
+      stat = entry;
       if (entry.isSymbolicLink() || !(index === relativeParts.length - 1 ? entry.isFile() : entry.isDirectory()))
         throw Error('The saved JOX path is redirected or invalid: ' + selected);
     }
     const file = await fs.realpath(selected);
     if (!contained(directory, file)) throw Error('The saved JOX path redirects outside the selected source root.');
+    if (!decode) return { file };
+    const stamp = signature(stat);
+    const cached = cache?.entries.get(key);
+    if (cached?.file === file && cached.stamp === stamp) return cached.value;
+    clearCacheEntry(cache, key);
     const handle = await fs.open(file, 'r');
     try {
-      const before = await handle.stat();
+      const before = await handle.stat({ bigint: true });
       if (!before.isFile() || before.size > MAX_BYTES)
         throw Error('The selected saved JOX file is unavailable or exceeds the file size limit.');
-      const content = Buffer.alloc(before.size + 1);
+      const size = Number(before.size);
+      if (signature(before) !== stamp) throw Error('The selected saved JOX file changed during reading. Retry the class view.');
+      const content = Buffer.alloc(size + 1);
       let used = 0;
       while (used < content.length) {
         const { bytesRead } = await handle.read(content, used, content.length - used, used);
         if (!bytesRead) break;
         used += bytesRead;
       }
-      const after = await handle.stat();
-      if (used !== before.size || before.mtimeMs !== after.mtimeMs || before.size !== after.size)
+      const after = await handle.stat({ bigint: true });
+      if (used !== size || signature(after) !== stamp)
         throw Error('The selected saved JOX file changed during reading. Retry the class view.');
-      return { file, text: decodeSourceBytes(content.subarray(0, used)) };
+      const text = decodeSourceBytes(content.subarray(0, used));
+      const value = decode({ file, text });
+      clearCacheEntry(cache, key);
+      if (cache && cache.entries.size < MAX_CACHE_ENTRIES && cache.bytes + size <= MAX_BYTES * 2) {
+        cache.entries.set(key, { file, stamp, size, value });
+        cache.bytes += size;
+      }
+      return value;
     } finally { await handle.close(); }
   } catch (error) {
+    clearCacheEntry(cache, key);
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return;
     throw error;
   }
@@ -120,7 +154,7 @@ function parseClass(text, file, { schema, name }, directory) {
     stack.push(entry);
   };
   parser.ontext = parser.oncdata = value => {
-    if (stack.length === 3 && stack[1].kind && ['source', 'access'].includes(stack[2].tag))
+    if (stack.length === 3 && stack[1].kind && ['source', 'access', 'subAccess'].includes(stack[2].tag))
       stack[2].text += value;
   };
   parser.onclosetag = () => {
@@ -131,7 +165,7 @@ function parseClass(text, file, { schema, name }, directory) {
         member.text = entry.text;
         member.sourceStart = entry.bodyStart;
         member.sourceEnd = Math.max(entry.bodyStart, text.lastIndexOf('</', parser.position - 1));
-      } else if (entry.tag === 'access') member.access = entry.text.trim();
+      } else if (entry.tag === 'access' || entry.tag === 'subAccess') member[entry.tag] = entry.text.trim();
     }
     if (stack.length !== 1 || !entry.kind) return;
     if (!entry.name) throw Error('A saved JOX member has no name in ' + schema + '::' + name + '.');
@@ -141,7 +175,7 @@ function parseClass(text, file, { schema, name }, directory) {
     ids.add(id);
     const end = parser.position;
     members.push({ id, name: entry.name, kind, owner: name, schema,
-      access: entry.access, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
+      access: entry.access, subAccess: entry.subAccess === 'hidden' ? 'subschemaHidden' : entry.subAccess, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
       start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd,
       text: entry.text || text.slice(entry.start, end) });
   };
@@ -154,19 +188,35 @@ function parseClass(text, file, { schema, name }, directory) {
   return { file, directory, schema, name, superclass, members, start: root.start, end: root.bodyStart, text };
 }
 
-async function readClass(directory, target) {
-  const source = await readSavedFile(directory, [target.schema, 'types', target.name + '.jox']);
-  if (!source) return;
-  return parseClass(source.text, source.file, target, directory);
+async function readClass(directory, target, reads) {
+  return readSavedFile(directory, [target.schema, 'types', target.name + '.jox'], reads,
+    source => parseClass(source.text, source.file, target, directory));
 }
 
-async function loadSelectedJoxClass(projectRoot, config, target) {
+function requireClassIdentity(target) {
   if (!identifier(target?.schema) || !identifier(target?.name))
     throw Error('Invalid schema-qualified saved JOX class.');
+}
+
+async function locateSelectedJoxClass(projectRoot, config, target) {
+  requireClassIdentity(target);
+  try {
+    const directory = await sourceRoot(projectRoot, config);
+    const saved = await readSavedFile(directory, [target.schema, 'types', target.name + '.jox']);
+    return saved?.file;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return;
+    throw error;
+  }
+}
+
+async function loadSelectedJoxClass(projectRoot, config, target, cache) {
+  requireClassIdentity(target);
   const directory = await sourceRoot(projectRoot, config);
-  const snapshot = await readClass(directory, target);
+  const snapshot = await readClass(directory, target, { cache });
   if (!snapshot)
-    throw Error('No saved JOX file is available for ' + target.schema + '::' + target.name + ' in the selected checkout.');
+    throw Object.assign(Error('No saved JOX file is available for ' + target.schema + '::' + target.name + ' in the selected checkout.'),
+      { code: 'JADE_SELECTED_SAVED_CLASS_MISSING' });
   return snapshot;
 }
 
@@ -196,8 +246,14 @@ function readSuperschema({ file, text }, schema) {
   return parent;
 }
 
-async function loadSavedSuperclasses(snapshot) {
+async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
+  const keyOf = ({ schema, name }) => schema + '::' + name;
+  const workingIndex = new Map(workingClasses.map((type, index) => [keyOf(type), index]));
+  for (const [index, type] of workingClasses.entries()) {
+    if (type.declared && !workingIndex.has(keyOf(type.declared))) workingIndex.set(keyOf(type.declared), index);
+  }
   const { directory } = snapshot, classes = [], headers = new Map(), visitedClasses = new Set();
+  const observed = new Set(), reads = { cache, observed };
   let lookups = 0, characters = 0;
   function checkLimit(text) {
     characters += text?.length || 0;
@@ -211,37 +267,52 @@ async function loadSavedSuperclasses(snapshot) {
     if (parts.length === 2) {
       ++lookups;
       checkLimit();
-      return readClass(directory, { schema: parts[0], name: parts[1] });
+      return readClass(directory, { schema: parts[0], name: parts[1] }, reads);
     }
     const visitedSchemas = new Set();
     while (schema) {
       if (visitedSchemas.has(schema)) throw Error('Saved JOX schema inheritance cycle at ' + schema + '.');
       visitedSchemas.add(schema);
       ++lookups; checkLimit();
-      const parent = await readClass(directory, { schema, name: reference });
+      const parent = await readClass(directory, { schema, name: reference }, reads);
       if (parent) return parent;
       if (!headers.has(schema)) {
         ++lookups; checkLimit();
-        const source = await readSavedFile(directory, [schema + '.jox']);
-        checkLimit(source?.text);
-        headers.set(schema, source && readSuperschema(source, schema));
+        const header = await readSavedFile(directory, [schema + '.jox'], reads,
+          source => ({ parent: readSuperschema(source, schema), length: source.text.length }));
+        if (header) characters += header.length;
+        checkLimit();
+        headers.set(schema, header?.parent);
       }
       schema = headers.get(schema);
     }
   }
   let current = snapshot;
-  while (current.superclass) {
-    const key = current.schema + '::' + current.name;
+  while (true) {
+    const key = keyOf(current);
     if (visitedClasses.has(key)) throw Error('Saved JOX class inheritance cycle at ' + key + '.');
     visitedClasses.add(key);
-    const parent = await findParent(current.schema, current.superclass);
-    if (!parent) return { classes, unavailable: current.superclass };
+    const index = workingIndex.get(key);
+    const deployedParent = index === undefined ? undefined : workingClasses[index + 1];
+    const reference = current.superclass;
+    if (!reference && !deployedParent) return { classes, observed };
+    let parent = reference ? await findParent(current.schema, reference) : undefined;
+    const declaringParent = deployedParent?.declared ?? deployedParent;
+    if (!parent && deployedParent && (!reference || reference === deployedParent.name || reference === keyOf(deployedParent) ||
+        reference === declaringParent.name || reference === keyOf(declaringParent))) {
+      if (identifier(declaringParent.schema) && identifier(declaringParent.name)) {
+        ++lookups;
+        checkLimit();
+        parent = await readClass(directory, declaringParent, reads);
+      }
+      parent ??= { ...declaringParent, workingOnly: true };
+    }
+    if (!parent) return { classes, observed, unavailable: reference };
     if (classes.length >= MAX_ANCESTORS) throw Error('The saved JOX class inheritance depth exceeded its limit.');
     checkLimit(parent.text);
     classes.push(parent);
     current = parent;
   }
-  return { classes };
 }
 
-module.exports = { loadSelectedJoxClass, loadSavedSuperclasses };
+module.exports = { createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };

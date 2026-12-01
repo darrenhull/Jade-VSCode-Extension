@@ -24,6 +24,7 @@ function registerObjectExplorer(vscode, context, services) {
     classVersions = new Map(),
     classOffsets = new Map(),
     catalogClassPages = new Map(),
+    workingReadPages = new WeakMap(),
     schemaNodes = new Map();
   let catalog,
     classBrowser,
@@ -571,13 +572,27 @@ function registerObjectExplorer(vscode, context, services) {
     if (!browser || !client || session.target !== "working" || !project || key(project) !== requested) return;
     const isCurrent=()=>!disposed&&client===session.client&&browser===classBrowser&&
       generation===session.generation&&version===catalogVersion;
+    let pages = workingReadPages.get(browser);
+    if (!pages) workingReadPages.set(browser, pages = new Map());
+    async function readPage(key, request) {
+      let pending = pages.get(key);
+      if (!pending) {
+        pending = request();
+        pages.set(key, pending);
+      }
+      try { return await pending; }
+      catch (error) {
+        if (pages.get(key) === pending) pages.delete(key);
+        throw error;
+      }
+    }
     return {
-      id: JSON.stringify([requested, generation, version, browser.snapshotId]),
+      id: JSON.stringify([requested, generation, version, client.connectionEpoch, browser.snapshotId]),
       isCurrent,
       async schemas(offset) {
         if (!isCurrent()) return;
         try {
-          const page=catalog?.offset===offset ? catalog : await browser.directory({offset,limit:100});
+          const page=catalog?.offset===offset ? catalog : await readPage('schemas:' + offset, () => browser.directory({offset,limit:100}));
           if (isCurrent()) return page;
         } catch (error) { if (isCurrent()) throw error; }
       },
@@ -590,6 +605,59 @@ function registerObjectExplorer(vscode, context, services) {
             : await catalogueClassPage(schema,offset);
           if (isCurrent()) return page;
         } catch (error) { if (isCurrent()) throw error; }
+      },
+      async findClass({schema, name}) {
+        if (!isCurrent()) return;
+        if (!schema || !name) throw Error("A schema-qualified Working class is required.");
+        try {
+          const row = await browser.find({schema, name});
+          if (!isCurrent() || !row) return;
+          if (row.schema !== schema || row.name !== name)
+            throw Error("Native catalogue returned a different class identity.");
+          return row;
+        } catch (error) { if (isCurrent()) throw error; }
+      },
+      async hierarchy(selected, {ownerOid, kind, offset = 0, limit = 100} = {}) {
+        const {oid, schema, name, catalogueSnapshot: snapshotId} = selected;
+        if (!isCurrent() || !snapshotId || snapshotId !== browser.snapshotId)
+          throw Error("The Working catalogue changed. Reopen the selected class to load its hierarchy.");
+        if (validateObjectIdentity(oid) || !schema || !name || (ownerOid !== undefined && validateObjectIdentity(ownerOid)))
+          throw Error("Native class hierarchy identity is unavailable.");
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100)
+          throw Error("Invalid native hierarchy member page.");
+        const pageKey = JSON.stringify([oid, schema, name, snapshotId, ownerOid ?? oid, kind, offset, limit]);
+        const result = await readPage(pageKey, fetch);
+        if (!isCurrent()) throw Error("The Working catalogue changed while loading the class hierarchy.");
+        return result;
+        async function fetch() {
+          const unavailable = cause => Object.assign(Error(
+            "Native class hierarchy capability is unavailable. Update the bundled Jade CLI.", {cause}),
+            {code: "JADE_INSPECTION_HIERARCHY_UNAVAILABLE"});
+          let result;
+          try {
+            result = await session.request("hierarchy", {oid, schema, name, snapshotId, offset, limit,
+              ...(ownerOid !== undefined ? {ownerOid} : {}), ...(kind !== undefined ? {kind} : {})});
+          } catch (error) {
+            if (error.message === "Unsupported inspection command." || error.message === "Unsupported native operation: inspect.hierarchy")
+              throw unavailable(error);
+            throw error;
+          }
+          if (result?.hierarchyVersion !== 1 || result.readOnly !== true || !Array.isArray(result.classes))
+            throw unavailable();
+          if (!isCurrent() || result.snapshotId !== snapshotId)
+            throw Error("The Working catalogue changed while loading the class hierarchy.");
+          const {classes, members} = result;
+          const leaf = classes[0], owner = classes.find(value => value?.oid === (ownerOid ?? oid));
+          if (leaf?.oid !== oid || leaf.schema !== schema || leaf.name !== name || !owner)
+            throw Error("Native class hierarchy returned a different class identity.");
+          if (members?.ownerOid !== owner.oid || members.offset !== offset || members.limit !== limit ||
+              !Number.isSafeInteger(members.total) || members.total < 0 || !Array.isArray(members.rows) ||
+              members.rows.length > limit || members.rows.some(row => row?.ownerOid !== owner.oid) ||
+              !(members.nextOffset === null || (members.rows.length > 0 &&
+                  members.nextOffset === offset + members.rows.length && members.nextOffset < members.total)))
+            throw Error("Invalid native hierarchy member page.");
+          return result;
+        }
       },
       refresh: () => isCurrent() ? loadCatalog(true,{refresh:true}) : undefined,
     };
@@ -1066,12 +1134,9 @@ function registerObjectExplorer(vscode, context, services) {
       schema = value?.schema;
     if (!name || !schema) throw Error("Select an object or class first.");
     const projectRoot = value?.connection?.projectRoot || value?.projectRoot || inspectionScope || currentConfig?.workspaceRoots?.[0];
-    const result = await vscode.commands.executeCommand(
-      "jadeNative.findSourceClass",
-      name,
-      schema,
-      projectRoot,
-    );
+    const result = services.openClassSource
+      ? await services.openClassSource({ schema, className: name, projectRoot })
+      : await vscode.commands.executeCommand("jadeNative.findSourceClass", name, schema, projectRoot);
     if (result?.opened === false) {
       const choice = await vscode.window.showInformationMessage?.(
         "No workspace source was found for " +

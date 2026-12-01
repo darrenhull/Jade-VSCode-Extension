@@ -1,3 +1,15 @@
+# 0.23.21-alpha.24 - Edit Working class members in VS Code
+
+- Open the selected saved JOX declaration in the normal VS Code editor. Use installed inline suggestions or choose Edit with Copilot to start inline chat without submitting a prompt.
+- Locate saved declarations in the class's declaring schema when Working exposes the class through another schema. Database-only declarations remain read-only.
+- Inspect native instance values and open their saved class source without preparing the full checkout catalogue.
+- Use the available editor width in Class Workspace. The member picker remains available in narrow editor groups.
+
+# 0.23.21-alpha.23 - Browse Working class inheritance
+
+- Expand a class to see its own declarations. The tree uses saved JOX when the file exists and deployed read-only metadata when it is missing.
+- See the complete class hierarchy, including ancestors available only in Working, through the existing read-only connection. Native result pages are reused for the current snapshot while edits saved to the declaring JOX refresh the source preview.
+
 # 0.23.21-alpha.21 - Browse deployed Working classes
 
 Object Explorer uses the existing read-only Database Objects connection to show deployed Working schemas. Expand a schema to load its class page. Connect explicitly when Working is disconnected.

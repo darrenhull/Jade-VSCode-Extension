@@ -1,4 +1,6 @@
 'use strict';
+const { bindWorkingHierarchy } = require('./NativeClassCatalogue');
+const { ClassWorkspaceCopilot } = require('./ClassWorkspaceCopilot');
 const { NativeSourceWorkspace } = require('./NativeSourceWorkspace');
 const { registerNativeSourceExplorer } = require('./native-source-explorer');
 const { registerNativeSourceLanguage } = require('./native-source-language');
@@ -7,9 +9,11 @@ const { registerNativeSourceTesting } = require('./native-source-testing');
 function registerJoxWorkspace(vscode, context, options) {
   const workspace = new NativeSourceWorkspace({ vscode, client: options.client, configFor: options.configFor });
   workspace.register(context);
+  const copilot = new ClassWorkspaceCopilot(vscode);
   const classWorkspaces = require('./native-class-workspaces').registerNativeClassWorkspaces(vscode, context, workspace, {
     back: row => row.saved ? vscode.commands.executeCommand('jadeNative.classes.focus') : classCatalogue.show(),
-    instances: row => options.instances?.(row)
+    instances: row => options.instances?.(row),
+    editWithCopilot: editor => copilot.edit(editor)
   });
   const classView = registerNativeSourceExplorer(vscode, context, workspace, classWorkspaces);
   const classCatalogue = require('./native-source-catalogue').registerNativeSourceCatalogue(vscode, context, workspace, classWorkspaces);
@@ -32,6 +36,12 @@ function registerJoxWorkspace(vscode, context, options) {
   const bindWorkingInspector = inspector => {
     classView.bindWorkingInspector(inspector);
     classCatalogue.bindWorkingInspector(inspector);
+    classWorkspaces.bindWorkingHierarchy?.(async (project, identity) => {
+      const binding = inspector.workingCatalogue(project.folder);
+      if (!binding) return;
+      const selected = await binding.findClass(identity);
+      if (selected && binding.isCurrent()) return bindWorkingHierarchy(binding, selected);
+    });
   };
   return { workspace, classView: { ...classView, bindWorkingInspector, workspaces: classWorkspaces, catalogue: classCatalogue }, language, testing, workspaces, commands, nativeTests: options.client };
 }

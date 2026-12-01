@@ -43,6 +43,7 @@
     function editorSnapshot(value) {
       const native=value?.editorMode==="native";
       byId("native-editor-guide").hidden=!native;
+      byId("copilot-edit").hidden=!native || value.canEditWithCopilot !== true;
       byId("method-editor").hidden=native;
       byId("embedded-save-hint").hidden=native;
       return native?{...value,readOnly:true}:value;
@@ -56,6 +57,13 @@
       for(const group of snapshot.overview?.counts || visibleGroups(snapshot.groups || [])) { const count=group.count ?? group.total ?? group.items?.length; if(!count)continue;const tile=node("button",undefined,"overview-tile");tile.append(node("strong",String(count)),node("span",group.label));tile.addEventListener("click",()=>{byId("kind").value=({Properties:"property",References:"reference",Methods:"method","Type methods":"typeMethod",Constants:"constant","Collection keys":"key",Inheritance:"base"})[group.label];filters();byId("search").focus();});tiles.append(tile); }
       content.append(tiles);
       if(snapshot.identity?.superclass){const ancestry=node("div",undefined,"superclass-navigation"),open=node("button","Open superclass ↗");open.disabled=!snapshot.overview?.superclassIdentity;open.addEventListener("click",()=>send({command:"superclass"}));ancestry.append(open);if(!snapshot.overview?.superclassIdentity)ancestry.append(node("p",snapshot.overview?.superclassReason || "Superclass source is not available in this workspace.","hint"));content.append(ancestry);}
+      if(snapshot.overview?.ancestry?.length) {
+        const ancestry = node("ol");
+        ancestry.setAttribute("aria-label", "Class hierarchy");
+        for (const entry of snapshot.overview.ancestry)
+          ancestry.append(node("li",entry.schema+"::"+entry.name+" · "+(entry.workingOnly?"Working database":"Saved JOX")));
+        content.append(ancestry);
+      }
       const metadata=node("dl",undefined,"metadata-grid");
       const identity=snapshot.identity || {};
       const entries=[["Schema",identity.schema],["Class",identity.name || identity.owner],["Superclass",identity.superclass],["Source",sourceLabel(identity)],["Lifetime",identity.lifetime],["Membership",identity.membership]];
@@ -64,11 +72,13 @@
     function renderDetail(focus) {
       const member=visibleGroups(snapshot.groups || []).flatMap(group=>group.items).find(item=>item.id===selectedId) || (snapshot.selected?.id===selectedId?snapshot.selected:null);
       activeMemberKind=member?.kind || "method";
-      const isEditorMember=member && ["method","typeMethod","property","reference"].includes(member.kind);
+      const isEditorMember=member && (member.editableSource || ["method","typeMethod","property","reference"].includes(member.kind));
       byId("overview-content").hidden=!!member;byId("member-detail").hidden=!member||isEditorMember;byId("editor-region").hidden=!isEditorMember;
       text("detail-kind",member?member.kind.replace(/([a-z])([A-Z])/g,"$1 $2").toUpperCase():"OVERVIEW");
       text("detail-title",member?.name || "Class overview");
       text("detail-origin",member?.inherited?"Inherited from "+displayValue(member.declaringClass || member.owner):member?"Declared in "+displayValue(member.owner || snapshot.identity?.qualifiedName):"");
+      byId("original").disabled=member?.workingOnly===true;
+      if (!member?.editableSource) byId("copilot-edit").hidden=true;
       if(!member)renderOverview();else if(!isEditorMember)text("member-detail",member.detail || member.description || "Source details are not available for this member.");
       if(isEditorMember) {showSourceStatus({uri:member.file || snapshot.identity?.file}); if(!editor) {text("editor-status","The source editor is not available. Open Original Source to edit the backing document.");} }
       if(recoveryDraft)updateRecovery(recoveryDraft);
@@ -107,7 +117,7 @@
     byId("search").maxLength=256;
     byId("search").addEventListener("input",()=>{const query=byId("search").value.slice(0,256);pendingQuery=query;clearTimeout(searchTimer);searchTimer=setTimeout(()=>send({command:"search",query}),120);});
     byId("kind").addEventListener("change",filters);byId("inherited").addEventListener("change",filters);
-    byId("overview").addEventListener("click",()=>select(""));byId("back").addEventListener("click",()=>send({command:"backToClasses"}));byId("original").addEventListener("click",()=>send({command:"openOriginal"}));byId("native-editor-focus").addEventListener("click",()=>send({command:"openOriginal"}));byId("instances").addEventListener("click",()=>send({command:"instances"}));
+    byId("overview").addEventListener("click",()=>select(""));byId("back").addEventListener("click",()=>send({command:"backToClasses"}));byId("original").addEventListener("click",()=>send({command:"openOriginal"}));byId("native-editor-focus").addEventListener("click",()=>send({command:"openOriginal"}));byId("copilot-edit").addEventListener("click",()=>send({command:"editWithCopilot"}));byId("instances").addEventListener("click",()=>send({command:"instances"}));
     byId("save-document").addEventListener("click",async()=>{if(saveMode==="saving"||saveMode==="flushing")return;saveMode="flushing";updateSaveView();try{await editor?.flush?.();send({command:"editorSave"});}catch(error){saveMode="error";notice(error.message || "The current file was not saved. Your edits remain available.");updateSaveView();}});
     byId("previous").addEventListener("click",()=>send({command:"page",offset:Math.max(0,(snapshot?.state?.offset || 0)-100)}));byId("next").addEventListener("click",()=>send({command:"page",offset:(snapshot?.state?.offset || 0)+100}));
     byId("retry").addEventListener("click",()=>send({command:"retry"}));byId("clear-search").addEventListener("click",()=>{byId("search").value="";byId("kind").value="all";send({command:"search",query:""});filters();});

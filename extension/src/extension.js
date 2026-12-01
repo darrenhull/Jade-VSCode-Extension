@@ -221,6 +221,7 @@ function activate(context) {
     },
     workspaceFolder:uri=>uri?.scheme==='jade-source'?source.workspace.projectForUri(uri).folder:vscode.workspace.getWorkspaceFolder(uri),
     sourceContext:selection=>source.workspace.sourceContext(selection),
+    openClassSource:selection=>source.workspace.openInspectedClass(selection),
     inspectionTarget:(config,target,output)=>nativeTests.inspectionTarget({user:'',password:'',...config},target,output),
     workingLocation:config=>nativeTests.workingLocation(config)
   });

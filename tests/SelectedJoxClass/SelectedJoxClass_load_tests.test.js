@@ -111,3 +111,23 @@ test('handles qualified superclass and detects a saved inheritance cycle', async
   const { loadSavedSuperclasses } = require('../../extension/src/selected-jox-class');
   await assert.rejects(loadSavedSuperclasses(await loadSelectedJoxClass(root, {}, {schema:'Ledger', name:'Widget'})), /inheritance cycle/i);
 });
+test('reuses parsed files on metadata hits and replaces only the changed superclass', async t => {
+  const { root } = await fixture(t);
+  const directory = path.join(root, 'schemas', 'Ledger', 'types');
+  await fs.mkdir(directory, { recursive: true });
+  const child = path.join(directory, 'App.jox'), parent = path.join(directory, 'Widget.jox');
+  await fs.writeFile(child, '<Class name="App"><superclass name="Widget"/></Class>');
+  await fs.writeFile(parent, '<Class name="Widget"><Constant name="old"><source>1</source></Constant></Class>');
+  const { createSavedClassCache, loadSavedSuperclasses } = require('../../extension/src/selected-jox-class');
+  const cache = createSavedClassCache(), target = {schema:'Ledger',name:'App'};
+  const saved = await loadSelectedJoxClass(root, {}, target, cache);
+  const first = await loadSavedSuperclasses(saved, [], cache);
+  assert.strictEqual(await loadSelectedJoxClass(root, {}, target, cache), saved);
+  assert.strictEqual((await loadSavedSuperclasses(saved, [], cache)).classes[0], first.classes[0]);
+  assert.ok(first.observed.has(parent));
+  await fs.writeFile(parent, '<Class name="Widget"><Constant name="newMember"><source>2</source></Constant></Class>');
+  assert.strictEqual(await loadSelectedJoxClass(root, {}, target, cache), saved);
+  const changed = (await loadSavedSuperclasses(saved, [], cache)).classes[0];
+  assert.notStrictEqual(changed, first.classes[0]);
+  assert.equal(changed.members[0].name, 'newMember');
+});

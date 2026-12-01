@@ -34,4 +34,10 @@ class NativeClassCatalogue {
   search(query,{schema}={}) {return this.page({query,...(schema?{schema}:{}),offset:0,limit:100});}
   async find({schema,name}) {const page=await this.page({schema,name,limit:1});if(page.total>1)throw Error("Ambiguous native class identity.");return page.items[0];}
 }
-module.exports={NativeClassCatalogue};
+function bindWorkingHierarchy(binding, selected) {
+  const loadHierarchy = filter => binding.hierarchy(selected, filter);
+  loadHierarchy.cacheKey = JSON.stringify([binding.id, selected.catalogueSnapshot, selected.oid]);
+  loadHierarchy.isCurrent = binding.isCurrent;
+  return loadHierarchy;
+}
+module.exports={NativeClassCatalogue,bindWorkingHierarchy};

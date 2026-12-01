@@ -1,4 +1,5 @@
 'use strict';
+const { bindWorkingHierarchy } = require('./NativeClassCatalogue');
 const { registerClassCatalogue } = require('./class-catalogue');
 function registerNativeSourceCatalogue(vscode, context, workspace, classWorkspaces) {
   let project, inspector, selectedWorking;
@@ -66,7 +67,11 @@ function registerNativeSourceCatalogue(vscode, context, workspace, classWorkspac
       if (metadata.generation !== selected.binding.id || row.schema !== selected.schema ||
           workspace.project(selected.project.folder) !== selected.project)
         throw Error('The Working class selection changed. Reopen class search.');
-      return classWorkspaces.openWorkingClass(selected.project, { schema: row.schema, name: row.name });
+      const identity = { schema: row.schema, name: row.name };
+      const classSelection = { ...identity, oid: row.oid, catalogueSnapshot: row.catalogueSnapshot };
+      return classWorkspaces.openWorkingClass(selected.project, identity, {
+        loadHierarchy: bindWorkingHierarchy(selected.binding, classSelection)
+      });
     },
   });
   const chooseFolder = async row => {

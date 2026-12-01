@@ -1,10 +1,11 @@
 'use strict';
+const { bindWorkingHierarchy } = require('./NativeClassCatalogue');
 function registerNativeSourceExplorer(vscode, context, workspace, classWorkspaces) {
   const events = new vscode.EventEmitter();
   const pageSize = 100;
   let inspector;
   function workingItem(row) {
-    const expandable = row.kind === 'workingSchema' || row.kind === 'workingPage';
+    const expandable = ['workingSchema', 'workingPage', 'workingClass', 'workingMemberPage'].includes(row.kind);
     const item = new vscode.TreeItem(row.label, expandable ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
     item.id = JSON.stringify([row.project.folder.uri.toString(), row.binding?.id, row.kind, row.schema, row.oid, row.offset]);
     item.description = row.description;
@@ -14,6 +15,11 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
     if (row.kind === 'workingClass') item.command = {
       command: 'jadeNative.openWorkingObjectExplorerClass', title: 'Open saved JOX class', arguments: [row]
     };
+    if (row.kind === 'workingMember' && !row.member.workingOnly) item.command = {
+      command: 'jadeNative.openWorkingObjectExplorerClass', title: 'Open class member', arguments: [row]
+    };
+    if (row.kind === 'workingMember' && row.member.workingOnly)
+      item.tooltip = [row.member.access, row.member.type, 'Working database · saved JOX unavailable'].filter(Boolean).join(' · ');
     return item;
   }
   async function workingChildren(project, binding, schema, offset = 0) {
@@ -21,13 +27,48 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
     const page = schema ? await binding.classes(schema, offset) : await binding.schemas(offset);
     if (!page || !binding.isCurrent()) return [];
     const children = schema
-      ? page.items.map(({name, oid}) => ({ kind: 'workingClass', project, binding, label: name, schema, oid,
+      ? page.items.map(({name, oid, catalogueSnapshot}) => ({ kind: 'workingClass', project, binding, label: name, schema, oid, catalogueSnapshot,
         description: 'Working' }))
       : page.rows.map(({name, oid, total}) => ({ kind: 'workingSchema', project, binding, label: name, schema: name, oid,
         description: 'Working · ' + total.toLocaleString() + ' classes' }));
     const next = schema ? page.nextOffset : page.next_offset;
     if (next !== null) children.push({ kind: 'workingPage', label: 'More…', project, binding, schema, offset: next });
     return children;
+  }
+  function workingClassIdentity(row) {
+    return { schema: row.schema, name: row.label, oid: row.oid, catalogueSnapshot: row.catalogueSnapshot };
+  }
+  async function workingMembers(owner, offset = 0) {
+    if (!owner.binding.isCurrent()) return [];
+    const selected = workingClassIdentity(owner);
+    const scope = { owner, project: owner.project, binding: owner.binding, schema: owner.schema };
+    const loadHierarchy = bindWorkingHierarchy(owner.binding, selected);
+    let page;
+    try {
+      page = await classWorkspaces.browseWorkingClassMembers(owner.project, {schema: selected.schema, name: selected.name}, {
+        loadHierarchy, includeInherited: false, offset, limit: pageSize,
+        onChange: () => { if (owner.binding.isCurrent()) events.fire(owner); }
+      });
+    } catch (error) {
+      if (!owner.binding.isCurrent()) return [];
+      if (error.code !== 'JADE_SELECTED_SAVED_CLASS_MISSING') throw error;
+      try {
+        const {members} = await loadHierarchy({offset, limit: pageSize});
+        page = {items: members.rows.map(member => ({...member, workingOnly: true})), nextOffset: members.nextOffset};
+      } catch (cause) {
+        if (!owner.binding.isCurrent()) return [];
+        if (cause.code !== 'JADE_INSPECTION_HIERARCHY_UNAVAILABLE') throw cause;
+        return [{...scope, kind: 'workingHierarchyUnavailable', label: 'Update Jade CLI to browse deployed members', oid: owner.oid}];
+      }
+    }
+    if (!owner.binding.isCurrent()) return [];
+    const labels = {method: 'Method', typeMethod: 'Type method', constant: 'Constant', property: 'Property', reference: 'Reference'};
+    const rows = page.items.map(member => ({ ...scope, kind: 'workingMember', label: member.name,
+      oid: member.oid || member.id, member,
+      description: [labels[member.kind], member.workingOnly ? 'Working database' : 'Saved JOX'].filter(Boolean).join(' · ') }));
+    if (page.nextOffset !== null) rows.push({ ...scope, kind: 'workingMemberPage', label: 'More members…',
+      oid: owner.oid, offset: page.nextOffset });
+    return rows;
   }
   const provider = {
     onDidChangeTreeData: events.event,
@@ -50,6 +91,8 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
       if (!row) return workspace.folders().map(folder => ({ kind: 'project', project: workspace.project(folder) }));
       if (row.kind === 'workingSchema' || row.kind === 'workingPage')
         return workingChildren(row.project, row.binding, row.schema, row.offset);
+      if (row.kind === 'workingClass') return workingMembers(row);
+      if (row.kind === 'workingMemberPage') return workingMembers(row.owner, row.offset);
       if (row.kind.startsWith('working')) return [];
       if (row.kind === 'project' && inspector) {
         const folder = row.project.folder;
@@ -91,9 +134,18 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.connectWorkingObjectExplorer', folder =>
     inspector?.connectWorkingProject(folder.uri.fsPath)));
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.openWorkingObjectExplorerClass', async row => {
-    if (row?.kind !== 'workingClass' || !row.binding.isCurrent())
+    const owner = row?.kind === 'workingMember' ? row.owner : row;
+    if (owner?.kind !== 'workingClass' || !owner.binding.isCurrent())
       throw Error('The Working catalogue changed. Expand its schema and choose the class again.');
-    return classWorkspaces.openWorkingClass(row.project, { schema: row.schema, name: row.label });
+    const selected = workingClassIdentity(owner);
+    try {
+      return await classWorkspaces.openWorkingClass(owner.project, { schema: selected.schema, name: selected.name }, {
+        loadHierarchy: bindWorkingHierarchy(owner.binding, selected), member: row.member
+      });
+    } catch (error) {
+      if (error.code !== 'JADE_SELECTED_SAVED_CLASS_MISSING') throw error;
+      return vscode.window.showInformationMessage(error.message);
+    }
   }));
   const refresh = async () => {
     for (const folder of workspace.folders()) {

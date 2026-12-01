@@ -85,7 +85,21 @@ test('Object Explorer uses the existing Working connection lazily and opens a se
  const f=setup(),calls=[],opens=[];
  const workspace={folders:()=>[f.folder],project:()=>project,ensurePrepared:async()=>assert.fail('Working catalogue prepared the saved checkout')};
  const project={folder:f.folder};
- const classWorkspaces={openWorkingClass:async(project,identity)=>opens.push({project,identity})};
+ let saved=true;
+ const missing='Expected schemas/Pets/types/Fish.jox or schemas/Base/types/Fish.jox under the configured source root.';
+ const notices=[];f.vscode.window.showInformationMessage=async message=>notices.push(message);
+ const classWorkspaces={openWorkingClass:async(project,identity,options)=>{
+  if(!saved)throw Object.assign(Error(missing),{code:'JADE_SELECTED_SAVED_CLASS_MISSING'});
+  return opens.push({project,identity,options});
+ },
+  browseWorkingClassMembers:async(_project,identity,{includeInherited,offset,limit,loadHierarchy})=>{
+   assert.equal(includeInherited,false);
+   assert.equal(typeof loadHierarchy,'function');
+   calls.push(['savedMembers',identity,offset,limit]);
+   if(!saved)throw Object.assign(Error('saved file unavailable'),{code:'JADE_SELECTED_SAVED_CLASS_MISSING'});
+   return {items:[{id:'saved-scale',name:'newScale',kind:'property'},{id:'saved-value',name:'value',kind:'method'},
+    {id:'saved-maximum',name:'maximum',kind:'constant'}],nextOffset:100};
+  }};
  const view=registerNativeSourceExplorer(f.vscode,f.context,workspace,classWorkspaces);
  let connected=false,current=true,changed,connections=0;
  const binding={id:'working-revision',isCurrent:()=>current,schemas:async offset=>{
@@ -93,7 +107,14 @@ test('Object Explorer uses the existing Working connection lazily and opens a se
   return {rows:[{name:'Pets',oid:'1.0',total:104}],next_offset:100};
  },classes:async(schema,offset)=>{
   calls.push(['classes',schema,offset]);
-  return {items:[{schema,name:'Fish',oid:'2.0'}],nextOffset:100};
+  return {items:[{schema,name:'Fish',oid:'2.0',catalogueSnapshot:'working-snapshot'}],nextOffset:100};
+ },hierarchy:async(identity,filter)=>{
+  calls.push(['hierarchy',identity,filter]);
+  return {members:{ownerOid:'2.0',rows:[
+    {oid:'2.1',name:'scale',kind:'property'},
+    {oid:'2.2',name:'value',kind:'method'},
+    {oid:'2.3',name:'maximum',kind:'constant'}
+  ],nextOffset:100}};
  }};
  view.bindWorkingInspector({
   hasWorkingConfiguration:async()=>true,
@@ -119,8 +140,32 @@ test('Object Explorer uses the existing Working connection lazily and opens a se
  assert.deepEqual(calls.at(-1),['classes','Pets',100]);
  const open=view.provider.getTreeItem(fish).command;
  await f.commands.get(open.command)(...open.arguments);
- assert.deepEqual(opens,[{project,identity:{schema:'Pets',name:'Fish'}}]);
+ assert.deepEqual(opens.map(({project,identity})=>({project,identity})),[{project,identity:{schema:'Pets',name:'Fish'}}]);
+ assert.equal(calls.some(row=>row[0]==='hierarchy'),false);
+ const loader=opens[0].options.loadHierarchy;
+ assert.ok(loader.cacheKey);
+ assert.equal(loader.isCurrent(),true);
+ assert.equal(view.provider.getTreeItem(fish).collapsibleState,f.vscode.TreeItemCollapsibleState.Collapsed);
+ const [scale,value,maximum,moreMembers]=await view.provider.getChildren(fish);
+ assert.deepEqual([scale,value,maximum].map(row=>[row.kind,row.label,row.member.kind]),[
+  ['workingMember','newScale','property'],['workingMember','value','method'],['workingMember','maximum','constant']]);
+ assert.deepEqual(calls.at(-1),['savedMembers',{schema:'Pets',name:'Fish'},0,100]);
+ assert.equal(calls.some(row=>row[0]==='hierarchy'),false);
+ await view.provider.getChildren(moreMembers);
+ assert.deepEqual(calls.at(-1),['savedMembers',{schema:'Pets',name:'Fish'},100,100]);
+ const member=view.provider.getTreeItem(value).command;
+ await f.commands.get(member.command)(...member.arguments);
+ assert.deepEqual(opens[1].options.member,{id:'saved-value',kind:'method',name:'value'});
+ assert.deepEqual(opens[1].options.loadHierarchy.cacheKey,loader.cacheKey);
+ saved=false;
+ await f.commands.get(open.command)(...open.arguments);
+ assert.deepEqual(notices,[missing]);
+ const deployed=await view.provider.getChildren(fish);
+ assert.equal(deployed[0].label,'scale');
+ assert.match(deployed[0].description,/Working database/);
+ assert.deepEqual(calls.at(-1),['hierarchy',{schema:'Pets',name:'Fish',oid:'2.0',catalogueSnapshot:'working-snapshot'},{offset:0,limit:100}]);
  current=false;
+ assert.equal(loader.isCurrent(),false);
  assert.deepEqual(await view.provider.getChildren(schema),[]);
  await assert.rejects(()=>f.commands.get(open.command)(...open.arguments),/changed/i);
 });
@@ -156,7 +201,7 @@ test('Object Explorer magnifier searches only the selected native Working schema
  const project={folder:f.folder};
  const workspace={folders:()=>[f.folder],project:()=>project,ensurePrepared:async()=>assert.fail('Working search prepared saved sources')};
  const view=require('../../extension/src/native-source-catalogue').registerNativeSourceCatalogue(f.vscode,f.context,workspace,{
-  openWorkingClass:async(project,identity)=>opened.push({project,identity})
+  openWorkingClass:async(project,identity,options)=>opened.push({project,identity,options})
  });
  let connected=false,connections=0,allowConnect=false;
  f.vscode.window.showInformationMessage=async(_message,action)=>allowConnect?action:undefined;
@@ -169,8 +214,8 @@ test('Object Explorer magnifier searches only the selected native Working schema
  },searchClasses:async(schema,filter)=>{
   assert.equal(schema,'Pets');
   calls.push(['classes',schema,filter.query,filter.offset]);
-  return {items:[{schema,name:'Fish',oid:'2.0'}],offset:filter.offset,total:1,limit:100,hasMore:false,nextOffset:null};
- }};
+  return {items:[{schema,name:'Fish',oid:'2.0',catalogueSnapshot:'working-snapshot'}],offset:filter.offset,total:1,limit:100,hasMore:false,nextOffset:null};
+ },hierarchy:async(identity,filter)=>{calls.push(['hierarchy',identity,filter]);return {classes:[]};}};
  view.bindWorkingInspector({workingCatalogue:()=>connected?binding:undefined,hasWorkingConfiguration:async()=>true,
   connectWorkingProject:async()=>{connections++;connected=true;},onDidChangeCatalogue:()=>({dispose(){}})});
  const magnifier=f.commands.get('jadeNative.browseObjectExplorerClasses');
@@ -187,7 +232,10 @@ test('Object Explorer magnifier searches only the selected native Working schema
  assert.deepEqual(calls.at(-1),['classes','Pets','Fi',100]);
  const page=panel.sent.filter(row=>row.command==='catalogue').at(-1).page;
  await panel.receive({command:'open',id:page.items[0].browserId});
- assert.deepEqual(opened,[{project,identity:{schema:'Pets',name:'Fish'}}]);
+ assert.deepEqual(opened.map(({project,identity})=>({project,identity})),[{project,identity:{schema:'Pets',name:'Fish'}}]);
+ assert.equal(calls.some(row=>row[0]==='hierarchy'),false);
+ assert.deepEqual(await opened[0].options.loadHierarchy({offset:50,limit:25}),{classes:[]});
+ assert.deepEqual(calls.at(-1),['hierarchy',{schema:'Pets',name:'Fish',oid:'2.0',catalogueSnapshot:'working-snapshot'},{offset:50,limit:25}]);
  connected=false;
  await panel.receive({command:'open',id:page.items[0].browserId});
  assert.equal(opened.length,1);
