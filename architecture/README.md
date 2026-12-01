@@ -19,7 +19,7 @@ The diagram describes the shipped extension and its optional MCP integration. Th
 | Working database | Native compilation, tests, debugging and scratch execution. Application code can write Working data and access the operating system as permitted. |
 | Optional MCP server | Official SDK protocol adapter with a packaged runtime and its own verified CLI; data inspection is read-only. MCP does not expose Source publication. |
 
-Arrows show simplified operation/data dependencies. The snapshot arrow is a native consistent backup/restore operation, not a direct filesystem copy or live synchronization. Editor-only source features can work without a database connection; native build/test execution uses Working and the installed runtime.
+Arrows show simplified operation and data dependencies. The snapshot arrow depicts explicit Source-backed setup, which performs a native consistent backup and restore. Existing Working setup instead applies saved JOX to the configured database without taking a backup or extracting source. Editor-only source features can work without a database connection; native build/test execution uses Working and the installed runtime.
 
 ## Edit and export
 
