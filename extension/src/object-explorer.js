@@ -13,6 +13,7 @@ const { registerClassCatalogue } = require("./class-catalogue");
 const { readInspectionCredentials, storeInspectionCredentials, deleteInspectionCredentials } = require("./inspection-credentials");
 function registerObjectExplorer(vscode, context, services) {
   const events = new vscode.EventEmitter(),
+    catalogueEvents = new vscode.EventEmitter(),
     output = vscode.window.createOutputChannel("Jade Objects"),
     panels = new Set(),
     pages = new Map(),
@@ -250,6 +251,7 @@ function registerObjectExplorer(vscode, context, services) {
     pages.clear();
     for (const record of instanceCatalogues.values()) void record.controller.update().catch(() => {});
     events.fire();
+    catalogueEvents.fire();
     refreshDescription();
     for (const record of panels) {
       record.cursor = undefined;
@@ -301,6 +303,7 @@ function registerObjectExplorer(vscode, context, services) {
       if(refresh){classOffsets.clear();catalogClassPages.clear();schemaNodes.clear();}
       for(const schema of data.rows)schemaNodes.set(schema.name,{kind:"schema",name:schema.name,oid:schema.oid,
         id:JSON.stringify([classScope(),"schema",schema.name]),description:schema.total.toLocaleString("en-US")+" classes"});
+      catalogueEvents.fire();
       if(classCatalogue?.panel)void classCatalogue.refresh().catch(error=>output.appendLine(error.message));
       return data;
     },error=>{
@@ -521,18 +524,23 @@ function registerObjectExplorer(vscode, context, services) {
     return { ...row, kind: "class", id: row.browserId, inspectionGeneration: session.generation,
       description: row.collection ? "Collection" : row.persistentAllowed === false ? "Transient class" : undefined };
   }
-  async function classChildren(schema) {
-    if(!classBrowser)return [];
+  async function catalogueClassPage(schema, offset) {
+    if(!classBrowser)return;
     const browser=classBrowser,generation=session.generation,version=catalogVersion;
-    const offset=classOffsets.get(schema.name)||0,key=JSON.stringify([schema.name,offset]);
+    const key=JSON.stringify([schema,offset]);
     let page=catalogClassPages.get(key);
     if(!page){
-      try { page=await browser.page({schema:schema.name,offset,limit:100}); }
-      catch(error){if(browser!==classBrowser||generation!==session.generation||version!==catalogVersion)return [];throw error;}
-      if(browser!==classBrowser||generation!==session.generation||version!==catalogVersion)return [];
+      try { page=await browser.page({schema,offset,limit:100}); }
+      catch(error){if(browser!==classBrowser||generation!==session.generation||version!==catalogVersion)return;throw error;}
+      if(browser!==classBrowser||generation!==session.generation||version!==catalogVersion)return;
       if(catalogClassPages.size>=8)catalogClassPages.delete(catalogClassPages.keys().next().value);
       catalogClassPages.set(key,page);
     }
+    return page;
+  }
+  async function classChildren(schema) {
+    const page=await catalogueClassPage(schema.name,classOffsets.get(schema.name)||0);
+    if(!page) return [];
     schema.description=page.label;
     return [...page.items.map(classNode),{kind:"find",name:"Browse classes…",description:"Search all classes in "+schema.name,
       id:schema.id+"::find",command:"jadeNative.browseDatabaseClasses",args:[schema]},
@@ -540,6 +548,42 @@ function registerObjectExplorer(vscode, context, services) {
         command:"jadeNative.pageObjectClasses",args:[schema.name,page.previousOffset]}]:[]),
       ...(page.hasMore?[{kind:"more",name:"Next 100 classes…",id:schema.id+"::next",
         command:"jadeNative.pageObjectClasses",args:[schema.name,page.nextOffset]}]:[])];
+  }
+  async function hasWorkingConfiguration(folder) {
+    // Resolve settings without the Connect flow, which can show sign-on prompts.
+    let config;
+    try { config = await services.config(undefined, folder); }
+    catch (error) {
+      if (error.code === "JADE_RUNTIME_NOT_CONFIGURED") return false;
+      throw error;
+    }
+    if (!config?.installPath) return false;
+    if (config.workingMode === "source-backed" || config.workingMode === "git-first")
+      return !!config.workingDatabaseDirectory;
+    return !!config.databasePath;
+  }
+  function workingCatalogue(folder) {
+    const browser=classBrowser,client=session.client,generation=session.generation,version=catalogVersion;
+    const project=currentConfig?.cwd || inspectionScope ||
+      (currentConfig?.workspaceRoots?.length === 1 && currentConfig.workspaceRoots[0]);
+    const key=value=>process.platform==="win32"?path.resolve(value).toLowerCase():path.resolve(value);
+    const requested=key(folder.uri.fsPath);
+    if (!browser || !client || session.target !== "working" || !project || key(project) !== requested) return;
+    const isCurrent=()=>!disposed&&client===session.client&&browser===classBrowser&&
+      generation===session.generation&&version===catalogVersion;
+    return {
+      id: JSON.stringify([requested, generation, version, browser.snapshotId]),
+      isCurrent,
+      async schemas(offset) {
+        if (!isCurrent()) return;
+        try {
+          const page=catalog?.offset===offset ? catalog : await browser.directory({offset,limit:100});
+          if (isCurrent()) return page;
+        } catch (error) { if (isCurrent()) throw error; }
+      },
+      classes: (schema,offset) => isCurrent() ? catalogueClassPage(schema,offset) : undefined,
+      refresh: () => isCurrent() ? loadCatalog(true,{refresh:true}) : undefined,
+    };
   }
   async function revealClass(selected,generation=session.generation,isCurrent=()=>true){
     if(!isCurrent())return;
@@ -1363,6 +1407,7 @@ function registerObjectExplorer(vscode, context, services) {
   ]) if (subscription) context.subscriptions.push(subscription);
   context.subscriptions.push(
     events,
+    catalogueEvents,
     output,
     view,
     status,
@@ -1535,6 +1580,9 @@ function registerObjectExplorer(vscode, context, services) {
     instanceCatalogue: row => instanceCatalogues.get(instanceCatalogueKey(row))?.controller,
     browseInstances,
     connectWorkingProject,
+    hasWorkingConfiguration,
+    workingCatalogue,
+    onDidChangeCatalogue: catalogueEvents.event,
     ownsLock: () => lock,
     releaseForOperation: async () => {
       ++browseVersion;

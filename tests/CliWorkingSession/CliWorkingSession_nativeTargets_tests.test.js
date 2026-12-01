@@ -11,3 +11,30 @@ test('native target resolution failures cannot fall back to a guessed working da
  const f=fixture(()=>({code:2,passed:false,report:{error:'Working database belongs to another source'}}));
  try{await assert.rejects(f.session.inspectionTarget({},'working'),/another source/);await assert.rejects(f.session.prepareWorking({}),/another source/);}finally{f.session.dispose();}
 });
+test('explicit JOX Existing Working resolves only native target metadata without Source-backed preparation',async()=>{
+ const working={workingMode:'existing',identity:'reviewed',databasePath:'C:/jox/system',iniPath:'C:/jox/jade.ini'};
+ const f=fixture(request=>request.command==='working.location'
+  ?{code:0,passed:true,working}
+  :{code:2,passed:false,report:{error:"key 'sourceDatabasePath' not found"}});
+ const config={sourceFormat:'jox',workingMode:'existing',cwd:'C:/project',configFile:'C:/project/jade.json',user:'reader',password:'secret'};
+ try{
+  assert.deepEqual(await f.session.inspectionTarget(config,'working'),{...working,readOnly:true});
+  const [request]=f.requests;
+  assert.equal(request.command,'working.location');
+  assert.equal(request.checkoutOnly,true);
+  assert.equal(request.cwd,config.cwd);
+  assert.equal(request.configFile,config.configFile);
+  assert.equal(Object.hasOwn(request.config,'user'),false);
+  assert.equal(Object.hasOwn(request.config,'password'),false);
+  await assert.rejects(()=>f.session.inspectionTarget(config,'source'),/sourceDatabasePath/);
+  assert.deepEqual(f.requests.map(row=>row.command),['working.location','inspect.target']);
+ }finally{f.session.dispose();}
+});
+
+test('explicit JOX Existing Working refuses a location that resolves another mode',async()=>{
+ const f=fixture(()=>({code:0,passed:true,working:{workingMode:'source-backed',identity:'unexpected',databasePath:'C:/other/system'}}));
+ try{
+  await assert.rejects(()=>f.session.inspectionTarget({sourceFormat:'jox',workingMode:'existing'},'working'),/Existing Working target/);
+  assert.deepEqual(f.requests.map(row=>row.command),['working.location']);
+ }finally{f.session.dispose();}
+});

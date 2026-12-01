@@ -1,8 +1,8 @@
 {
   "name": "jade-native-runner-cpp-preview",
-  "displayName": "Jade Tools",
+  "displayName": "Jade Tools (Setup Alpha)",
   "description": "Browse and edit JOX source and run local native Jade tests in Visual Studio Code.",
-  "version": "0.23.20",
+  "version": "0.23.21-alpha.21",
   "publisher": "jade-local-tools",
   "engines": {
     "vscode": "^1.85.0"
@@ -39,6 +39,9 @@
         "selector": [
           {
             "filenamePattern": "**/.jade/projections/*.jade"
+          },
+          {
+            "filenamePattern": "**/schemas/*/types/*.jox"
           }
         ],
         "priority": "option"
@@ -718,6 +721,12 @@
           "scope": "resource",
           "description": "Jade installation directory containing bin/jom.dll."
         },
+        "jadeNative.savedSourceRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Workspace-relative folder containing schemas/ for Set Up Project. An explicit schemaPath or workspaceRoots in jade.json takes precedence."
+        },
         "jadeNative.workingSeedDirectory": {
           "type": "string",
           "default": "",
@@ -875,6 +884,7 @@
     "package": "node ../scripts/package.cjs"
   },
   "jadeNative": {
-    "minimumCliVersion": "0.11.11"
+    "minimumCliVersion": "0.11.11",
+    "requireStockJadeGitSetup": true
   }
 }

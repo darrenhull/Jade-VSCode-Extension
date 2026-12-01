@@ -10,6 +10,12 @@ function fixture(t,{picks=[],warnings=[],inputs=[],folderOpen=true,git=true,init
  const controller=registerWorkspaceOnboarding(vscode,context,services);return{root,folder,uri,vscode,context,api,services,controller,calls,logs,state,commands};
 }
 test('existing project delegates initialization and reports Working not prepared',async t=>{const f=fixture(t,{picks:['folder','existing','later']});const result=await f.controller.setup();assert.equal(result.configurationReady,true);assert.equal(result.workingPrepared,false);assert.equal(f.calls.filter(c=>c[0]==='initialize').length,1);assert.equal(f.calls.filter(c=>['working','extract','pull'].includes(c[0])).length,0);});
+test('Setup logs the running extension version before asking for a project',async t=>{
+ const f=fixture(t);
+ f.context.extension={packageJSON:{version:'0.23.21-alpha.5'}};
+ assert.equal((await f.controller.setup()).cancelled,true);
+ assert.match(f.logs[0],/Running Jade Tools extension 0\.23\.21-alpha\.5/);
+});
 test('configured Git-first onboarding reviews saved JOX and never initializes Git or extracts Source',async t=>{
  const f=fixture(t,{warnings:['Create Working from checkout']});
  const source=path.join(f.root,'sources'),working={identity:'native-review',databasePath:path.join(f.root,'private','system'),installPath:'C:/Jade'};

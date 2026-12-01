@@ -1,3 +1,15 @@
+# 0.23.21-alpha.21 - Browse deployed Working classes
+
+Object Explorer uses the existing read-only Database Objects connection to show deployed Working schemas. Expand a schema to load its class page. Connect explicitly when Working is disconnected.
+
+Selecting a deployed class opens its saved JOX class, if present. Source search and tests continue to use saved source.
+
+# 0.23.21-alpha.20 - Faster Working database catalogue
+
+Database Objects loads the Working database schema list without reading every class first. Expanding a schema loads classes for that schema through the same read-only inspection connection. Database Objects continues to use its existing connection and sign-on controls.
+
+Set Up Project continues to use installed stock JadeGit to apply and verify saved JOX changes. The saved-source Classes view remains separate from deployed database metadata.
+
 # 0.23.20 - Jade CLI 0.11.15
 
 - Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15) for local Jade operations.

@@ -2,13 +2,13 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{createRequire}=require('node:module');
 const sourcePath=path.resolve(__dirname,'../../extension/src/extension.js');
 function setup({missingDatabase=false,iniExists=true}={}){
- const uri={fsPath:'C:/selected'},folder={uri},updates=[],messages=[];
+ const uri={fsPath:'C:/selected'},folder={uri},updates=[],messages=[],inspected=[];
  const settings={get:key=>key==='installPath'?'C:/Jade':undefined,update:async(...args)=>updates.push(args)};
  const vscode={workspace:{getWorkspaceFolder:value=>value===uri?folder:undefined,workspaceFolders:[{uri:{fsPath:'C:/wrong'}}],getConfiguration:(_name,resource)=>{assert.equal(resource,uri);return settings;}},window:{showQuickPick:async(items,options)=>options.title==='Choose Jade installation folder'?items[0]:({value:'singleUser'}),showInformationMessage:async text=>messages.push(text)},ConfigurationTarget:{WorkspaceFolder:3}};
  const realRequire=createRequire(sourcePath),module={exports:{}};
- const requireModule=name=>name==='vscode'?vscode:name==='node:fs'?{...fs,readdirSync:()=>[],existsSync:file=>!String(file).endsWith('jade.ini')||iniExists}:name==='./config'?{...realRequire(name),inspectInstall:installPath=>({installPath,databasePath:missingDatabase?undefined:'C:/Jade/system',iniPath:'C:/Jade/system/jade.ini'})}:realRequire(name);
+ const requireModule=name=>name==='vscode'?vscode:name==='node:fs'?{...fs,readdirSync:()=>[],existsSync:file=>!String(file).endsWith('jade.ini')||iniExists}:name==='./config'?{...realRequire(name),inspectInstall:installPath=>{inspected.push(installPath);return{installPath,databasePath:missingDatabase?undefined:'C:/Jade/system',iniPath:'C:/Jade/system/jade.ini'};}}:realRequire(name);
  vm.runInNewContext(fs.readFileSync(sourcePath,'utf8')+'\nmodule.exports.detectSettings=detectSettings; module.exports.detectSettingsCommand=typeof detectSettingsCommand==="function"?detectSettingsCommand:undefined;',{require:requireModule,module,exports:module.exports,process:{platform:'win32',env:{}},__dirname:path.dirname(sourcePath),console});
- return{run:(token,options)=>module.exports.detectSettings(uri,token,options),command:token=>module.exports.detectSettingsCommand(uri,token),vscode,updates,messages,settings};
+ return{run:(token,options)=>module.exports.detectSettings(uri,token,options),command:token=>module.exports.detectSettingsCommand(uri,token),vscode,updates,messages,settings,inspected};
 }
 test('runtime wizard uses the explicitly selected workspace resource and saves only to that folder',async()=>{
  const s=setup();await s.run();assert.equal(s.updates.length,4);assert.ok(s.updates.every(row=>row[2]===3));assert.deepEqual(s.messages,['Jade runtime settings saved. You can now connect to Database Objects.']);
@@ -95,6 +95,36 @@ test('rollback preserves user edits made after the staged commit',async()=>{cons
 test('deferred detection rejects settings edited while a runtime picker is open',async()=>{const s=setup(),values=new Map([['installPath','C:/Jade']]);s.settings.get=key=>values.get(key);s.settings.inspect=key=>({workspaceFolderValue:values.get(key)});s.vscode.window.showOpenDialog=async()=>{values.set('installPath','C:/UserEdited');return[{fsPath:'C:/VendorSeed'}];};await assert.rejects(s.run(undefined,{checkout:true,deferSave:true}),/changed/i);assert.deepEqual(s.updates,[]);assert.equal(values.get('installPath'),'C:/UserEdited');});
 
 test('resolved installation is retained when only the project vendor seed is missing',async()=>{const s=setup();s.vscode.window.showQuickPick=async()=>assert.fail('Installation is already resolved');s.vscode.window.showOpenDialog=async options=>{assert.match(options.title,/vendor-only/);return[{fsPath:'C:/VendorSeed'}];};const staged=await s.run(undefined,{checkout:true,deferSave:true,resolved:{installPath:'C:/ProjectJade'}});assert.equal(staged.settings.installPath,undefined);assert.equal(staged.settings.workingSeedDirectory,'C:/VendorSeed');await staged.commit();assert.deepEqual(s.updates.map(row=>row[0]),['workingSeedDirectory']);});
+
+test('Existing Working reuses the effective installation while a missing database is selected',async()=>{
+ const s=setup({missingDatabase:true});
+ s.vscode.window.showQuickPick=async(_items,options)=>{assert.notEqual(options.title,'Choose Jade installation folder');return{value:'singleUser'};};
+ s.vscode.window.showOpenDialog=async options=>{assert.equal(options.title,'Select Jade database directory');return[{fsPath:'C:/ReviewedWorking'}];};
+ const staged=await s.run(undefined,{existingWorking:true,deferSave:true,resolved:{installPath:'C:/EffectiveJade'}});
+ assert.deepEqual(s.inspected,['C:/EffectiveJade']);
+ assert.equal(staged.settings.installPath,undefined);
+ assert.equal(staged.settings.databasePath,'C:/ReviewedWorking');
+ assert.deepEqual(s.updates,[]);
+ await staged.commit();
+ assert.deepEqual(s.updates.map(([key])=>key),['databasePath','iniPath','server']);
+});
+
+test('Existing Working remembers a newly selected installation before the database prompt, even without folder settings',async()=>{
+ const s=setup({missingDatabase:true}),values=new Map();
+ s.settings.get=key=>values.get(key);
+ s.settings.inspect=key=>({workspaceFolderValue:values.get(key)});
+ const update=s.settings.update;
+ s.settings.update=async(key,value,target)=>{await update(key,value,target);values.set(key,value);};
+ s.vscode.window.showOpenDialog=async options=>{
+  if(options.title.includes('installation'))return[{fsPath:'C:/SelectedJade'}];
+  assert.equal(options.title,'Select Jade database directory');
+  assert.deepEqual(s.updates,[['installPath','C:/SelectedJade',3]]);
+  return undefined;
+ };
+ assert.equal(await s.run(undefined,{existingWorking:true,deferSave:true}),undefined);
+ assert.equal(values.get('installPath'),'C:/SelectedJade');
+ assert.equal(values.has('databasePath'),false);
+});
 
 test('deferred guards read fresh configuration snapshots between field writes',async()=>{const s=setup(),overrides=new Map([['installPath','C:/Jade']]);let globalSeed='C:/OriginalGlobalSeed';s.vscode.workspace.getConfiguration=()=>{const snapshot=new Map(overrides),seed=globalSeed;return{get:key=>snapshot.has(key)?snapshot.get(key):key==='workingSeedDirectory'?seed:undefined,inspect:key=>({workspaceFolderValue:snapshot.get(key)}),update:async(key,value,target)=>{s.updates.push([key,value,target]);overrides.set(key,value);if(key==='installPath'&&s.updates.length===1)globalSeed='C:/UserGlobalSeed';}};};const staged=await s.run(undefined,{checkout:true,deferSave:true});await assert.rejects(staged.commit(),/changed/i);await staged.rollback();assert.equal(globalSeed,'C:/UserGlobalSeed');assert.equal(overrides.has('workingSeedDirectory'),false);assert.ok(s.updates.every(row=>row[0]==='installPath'));});
 

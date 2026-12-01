@@ -121,7 +121,18 @@ class CliWorkingSession{
   if(!body.debugSession||typeof body.debugSession!=='object'||Array.isArray(body.debugSession))throw Error('Native debug preparation returned no admitted session.');
   return body.debugSession;
  }
- inspectionTarget(config,target,output){return this.resolveNative('inspect.target',target==='source'?sourceConfiguration(config):config,'config',{target},output);}
+ async inspectionTarget(config,target,output){
+  if(target==='working'&&config?.sourceFormat==='jox'&&config.workingMode==='existing'){
+   // Existing Working has no Source database. Resolve its identity without running Source-backed preparation.
+   const {user,password,...locationConfig}=config;
+   const working=await this.resolveNative('working.location',locationConfig,'working',{checkoutOnly:true},output);
+   if(working.workingMode!=='existing'||typeof working.identity!=='string'||!working.identity||
+      typeof working.databasePath!=='string'||!working.databasePath||Object.hasOwn(working,'sourceDatabasePath'))
+    throw Error('Native inspection did not confirm the Existing Working target.');
+   return {...working,readOnly:true};
+  }
+  return this.resolveNative('inspect.target',target==='source'?sourceConfiguration(config):config,'config',{target},output);
+ }
  async runNative(executable,args,options={},output=()=>{}){
   const config=configDto({...options,installPath:options.installPath||path.dirname(path.dirname(executable))});
   for(const name of ['path','ini','server']){const value=args.find(value=>value.startsWith(name+'='))?.slice(name.length+1);if(value)config[{path:'databasePath',ini:'iniPath',server:'server'}[name]]=value;}

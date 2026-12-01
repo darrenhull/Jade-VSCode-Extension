@@ -25,6 +25,40 @@ test('registered Database Objects connects through a bounded probe and schema di
   assert.equal(n.calls.every(x=>x.view==='schemas'),true,'Connect must not transfer class rows');
  }finally{await f.cleanup();}
 });
+test('Object Explorer borrows the scoped Working catalogue without another connection or first-page request',async()=>{
+ const n=nativeCatalogue(),f=setup({catalogHandler:n.handler,closeAutomatically:true});
+ const folder=f.vscode.workspace.workspaceFolders[0];
+ let changes=0;
+ const watch=f.controller.onDidChangeCatalogue(()=>changes++);
+ try{
+  assert.equal(await f.controller.hasWorkingConfiguration(folder),true);
+  assert.equal(f.controller.workingCatalogue(folder),undefined);
+  assert.equal(f.clients.length,0);
+  assert.deepEqual(f.prompts,[]);
+  await f.controller.connectWorkingProject(folder.uri.fsPath, f.config);
+  const binding=f.controller.workingCatalogue(folder);
+  assert.ok(binding?.isCurrent());
+  assert.equal(f.controller.workingCatalogue({uri:f.vscode.Uri.file('C:/different-project')}),undefined);
+  const requestCount=n.calls.length;
+  assert.deepEqual((await binding.schemas(0)).rows.map(row=>row.name),['Empty','Pets']);
+  assert.equal(n.calls.length,requestCount,'Borrow the current Database Objects schema page');
+  const page=await binding.classes('Pets',0);
+  assert.equal(page.items[0].name,'Fish000');
+  assert.equal(n.calls.filter(row=>row.view==='classes').length,1);
+  const schema=(await f.controller.provider.getChildren()).find(row=>row.name==='Pets');
+  await f.controller.provider.getChildren(schema);
+  assert.equal(n.calls.filter(row=>row.view==='classes').length,1,'Both trees use the same class page cache');
+  assert.equal(f.clients.length,1);
+  assert.ok(changes>0);
+  n.replace();
+  await binding.refresh();
+  assert.equal(binding.isCurrent(),false);
+  assert.equal(await binding.classes('Pets',100),undefined);
+  assert.equal(f.clients.length,1);
+  await f.controller.releaseForOperation();
+  assert.equal(f.controller.workingCatalogue(folder),undefined);
+ }finally{watch.dispose();await f.cleanup();}
+});
 test('tree paging asks native for only the requested class page and reaches the final row',async()=>{
  const n=nativeCatalogue(),f=setup({catalogHandler:n.handler,closeAutomatically:true});
  try{

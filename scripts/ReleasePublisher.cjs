@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
 const {releaseNotesForVersion}=require('./ReleaseNotes.cjs');
+const {stableVersion,isAlphaRelease}=require('./ReleaseVersion.cjs');
 
 /** Publishes verified consumer artifacts without changing an existing release. */
 class ReleasePublisher {
@@ -26,8 +27,12 @@ class ReleasePublisher {
   }
   publish({repository,sha,tag:requestedTag,directory=path.join(this.root,'release')}) {
     if(!['darrenhull/Jade-VSCode-Extension','darrenhull/Jade-Local-MCP'].includes(repository)||!/^[a-f0-9]{40}$/i.test(sha||''))throw Error('A trusted consumer and source commit are required.');
-    const {version}=JSON.parse(fs.readFileSync(path.join(this.root,'package.json'),'utf8'));
-    if(!/^\d+\.\d+\.\d+$/.test(version))throw Error('A stable package version is required.');
+    const manifest=JSON.parse(fs.readFileSync(path.join(this.root,'package.json'),'utf8'));
+    const {version}=manifest;
+    const alpha=repository==='darrenhull/Jade-VSCode-Extension'&&isAlphaRelease(manifest);
+    if(!stableVersion.test(version)&&!alpha)throw Error('A stable package version or an explicitly selected extension alpha is required.');
+    if(alpha&&JSON.parse(fs.readFileSync(path.join(this.root,'extension/package.json'),'utf8')).version!==version)
+      throw Error('The alpha extension and workspace versions differ.');
     const tag='v'+version;
     if(requestedTag&&requestedTag!==tag)throw Error('The requested release tag does not match the package version.');
     if(this.command('git',['rev-parse','HEAD']).trim()!==sha)throw Error('Checkout does not match the release source commit.');
@@ -37,6 +42,8 @@ class ReleasePublisher {
     if(found.status===0)existing=JSON.parse(found.stdout);
     else if(!/\b404\b/.test((found.stderr||'')+(found.stdout||'')))throw Error(found.stderr||'Could not check the existing release.');
     if(existing&&existing.tag_name!==tag)throw Error('Unexpected release identity.');
+    if(alpha&&existing&&!existing.draft&&existing.prerelease!==true)
+      throw Error('The published alpha tag is not a prerelease.');
     const ref=this.run('git',['rev-parse','--verify','refs/tags/'+tag+'^{commit}']);
     if(existing&&!existing.draft) {
       if(ref.status!==0||this.run('git',['merge-base','--is-ancestor',ref.stdout.trim(),'origin/main']).status!==0)throw Error('Published release tag must belong to approved main.');
@@ -57,10 +64,11 @@ class ReleasePublisher {
     const assets=this.assets(directory);
     const changelog=path.join(this.root,'extension','CHANGELOG.md'),notesFile=path.join(directory,'RELEASE_NOTES.md');
     fs.writeFileSync(notesFile,releaseNotesForVersion(fs.existsSync(changelog)?fs.readFileSync(changelog,'utf8'):'',version));
-    if(!existing)this.command('gh',['release','create',tag,'--repo',repository,'--draft','--target',sha,'--title',tag,'--notes-file',notesFile]);
+    if(!existing)this.command('gh',['release','create',tag,'--repo',repository,'--draft','--target',sha,'--title',tag,'--notes-file',notesFile,
+      ...(alpha?['--prerelease','--latest=false']:[])]);
     else this.command('gh',['release','edit',tag,'--repo',repository,'--notes-file',notesFile]);
     this.command('gh',['release','upload',tag,...assets,'--repo',repository,'--clobber']);
-    this.command('gh',['release','edit',tag,'--repo',repository,'--draft=false','--latest']);
+    this.command('gh',['release','edit',tag,'--repo',repository,'--draft=false',...(alpha?['--prerelease','--latest=false']:['--latest'])]);
     return {published:true,skipped:false,tag,sha};
   }
 }

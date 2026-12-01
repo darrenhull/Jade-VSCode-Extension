@@ -10,3 +10,8 @@ test('unknown versions cannot inherit older features or generate pull request no
  assert.equal(releaseNotesForVersion('# 0.13.2 — Old\n- Previous feature.\n','0.13.3'),'');
  assert.throws(()=>releaseNotesForVersion('','0.13.3.*'),/version/i);
 });
+test('alpha changelog headings are independent of stable releases',()=>{
+ const source='# 1.2.3-alpha.2 — Alpha\n\n- Fast Working catalogue.\n\n# 1.2.3 — Stable\n- Stable feature.\n\n# 1.2.3-alpha.1 — Earlier\n- Earlier alpha.\n';
+ assert.equal(releaseNotesForVersion(source,'1.2.3-alpha.2'),'- Fast Working catalogue.');
+ assert.equal(releaseNotesForVersion(source,'1.2.3'),'- Stable feature.');
+});

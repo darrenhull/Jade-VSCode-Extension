@@ -81,6 +81,65 @@ test('Explorer always awaits readiness and queries the returned active project d
  await f.provider.getChildren(root);assert.equal(prepared,1);assert.equal(queried,1);
 });
 
+test('Object Explorer uses the existing Working connection lazily and opens a selected saved JOX class',async()=>{
+ const f=setup(),calls=[],opens=[];
+ const workspace={folders:()=>[f.folder],project:()=>project,ensurePrepared:async()=>assert.fail('Working catalogue prepared the saved checkout')};
+ const project={folder:f.folder};
+ const classWorkspaces={openWorkingClass:async(project,identity)=>opens.push({project,identity})};
+ const view=registerNativeSourceExplorer(f.vscode,f.context,workspace,classWorkspaces);
+ let connected=false,current=true,changed,connections=0;
+ const binding={id:'working-revision',isCurrent:()=>current,schemas:async offset=>{
+  calls.push(['schemas',offset]);
+  return {rows:[{name:'Pets',oid:'1.0',total:104}],next_offset:100};
+ },classes:async(schema,offset)=>{
+  calls.push(['classes',schema,offset]);
+  return {items:[{schema,name:'Fish',oid:'2.0'}],nextOffset:100};
+ }};
+ view.bindWorkingInspector({
+  hasWorkingConfiguration:async()=>true,
+  workingCatalogue:()=>connected?binding:undefined,
+  connectWorkingProject:async()=>{connections++;connected=true;changed();},
+  onDidChangeCatalogue:listener=>{changed=listener;return {dispose(){}};}
+ });
+ const root=(await view.provider.getChildren())[0];
+ const [connect]=await view.provider.getChildren(root);
+ assert.equal(connections,0);
+ assert.deepEqual(calls,[]);
+ const command=view.provider.getTreeItem(connect).command;
+ assert.match(command.title,/Connect/);
+ await f.commands.get(command.command)(...command.arguments);
+ assert.equal(connections,1);
+ const [schema,moreSchemas]=await view.provider.getChildren(root);
+ assert.equal(schema.label,'Pets');
+ assert.deepEqual(calls,[['schemas',0]]);
+ await view.provider.getChildren(moreSchemas);
+ const [fish,moreClasses]=await view.provider.getChildren(schema);
+ assert.deepEqual(calls,[['schemas',0],['schemas',100],['classes','Pets',0]]);
+ await view.provider.getChildren(moreClasses);
+ assert.deepEqual(calls.at(-1),['classes','Pets',100]);
+ const open=view.provider.getTreeItem(fish).command;
+ await f.commands.get(open.command)(...open.arguments);
+ assert.deepEqual(opens,[{project,identity:{schema:'Pets',name:'Fish'}}]);
+ current=false;
+ assert.deepEqual(await view.provider.getChildren(schema),[]);
+ await assert.rejects(()=>f.commands.get(open.command)(...open.arguments),/changed/i);
+});
+
+test('an unconfigured Working database falls back to the saved source tree',async()=>{
+ const f=setup(),calls=[];
+ const project={folder:f.folder,provider:{query:async request=>{
+  calls.push(request);
+  return{generation:'saved',items:[{kind:'schema',id:'one',name:'Local'}],nextOffset:null};
+ }}};
+ const view=registerNativeSourceExplorer(f.vscode,f.context,{folders:()=>[f.folder],project:()=>project,ensurePrepared:async()=>project},{});
+ view.bindWorkingInspector({hasWorkingConfiguration:async()=>false,workingCatalogue:()=>undefined,
+  onDidChangeCatalogue:()=>({dispose(){}}),connectWorkingProject:()=>assert.fail('Implicit connection')});
+ const root=(await view.provider.getChildren())[0];
+ const [schema]=await view.provider.getChildren(root);
+ assert.equal(schema.entity.name,'Local');
+ assert.deepEqual(calls,[{kind:'schema',parentId:undefined,offset:0,limit:100}]);
+});
+
 test('class search rechecks readiness and queries the active returned project instead of a warm prior binding',async()=>{
  const f=setup();let ready=0,oldQueries=0,newQueries=0;
  const page={provider:'jox',projectId:'active',generation:'fresh',items:[],total:0,offset:0,limit:100,nextOffset:null};

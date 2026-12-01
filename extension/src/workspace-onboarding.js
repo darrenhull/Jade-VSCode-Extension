@@ -69,7 +69,9 @@ function registerWorkspaceOnboarding(vscode,context,services){
  }
  async function selectProject(resource){
   if(resource){const folder=vscode.workspace.getWorkspaceFolder(resource);if(!folder)throw Error('Choose an open project folder.');return{uri:folder.uri};}
-  const choices=(vscode.workspace.workspaceFolders||[]).map(folder=>({label:'Use '+folder.name,description:folder.uri.fsPath,kind:'folder',uri:folder.uri}));
+  const folders=vscode.workspace.workspaceFolders||[];
+  if(folders.length===1&&services.useOpenProject?.(folders[0]))return{uri:folders[0].uri};
+  const choices=folders.map(folder=>({label:'Use '+folder.name,description:folder.uri.fsPath,kind:'folder',uri:folder.uri}));
   choices.push({label:'Create a new project folder',kind:'create'},{label:'Open an existing project folder',kind:'open'},{label:'Clone a Git repository',kind:'clone'});
   const choice=await vscode.window.showQuickPick(choices,{title:'Set up a Jade project · choose its source folder'});if(!choice)return;
   if(choice.kind==='folder')return{uri:choice.uri};
@@ -194,6 +196,8 @@ function registerWorkspaceOnboarding(vscode,context,services){
   }
  }
  async function run(resource){
+  const activeVersion=context.extension?.packageJSON?.version;
+  if(typeof activeVersion==='string'&&activeVersion)log('Running Jade Tools extension '+activeVersion+'.');
   const selected=await selectProject(resource);if(!selected)return{cancelled:true};if(selected.gitReady===false)return{gitReady:false,configurationReady:false,workingPrepared:false};
   const {uri}=selected;if(uri.scheme!=='file')throw Error('Choose a local project folder.');
   const api=selected.api||await gitApi();if(!api)return{gitReady:false,configurationReady:false,workingPrepared:false};
