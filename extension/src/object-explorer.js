@@ -582,6 +582,15 @@ function registerObjectExplorer(vscode, context, services) {
         } catch (error) { if (isCurrent()) throw error; }
       },
       classes: (schema,offset) => isCurrent() ? catalogueClassPage(schema,offset) : undefined,
+      async searchClasses(schema, {query = "", offset = 0} = {}) {
+        if (!schema) throw Error("Choose a Working schema to search its classes.");
+        if (!isCurrent()) return;
+        try {
+          const page = query.trim() ? await browser.page({schema,query,offset,limit:100})
+            : await catalogueClassPage(schema,offset);
+          if (isCurrent()) return page;
+        } catch (error) { if (isCurrent()) throw error; }
+      },
       refresh: () => isCurrent() ? loadCatalog(true,{refresh:true}) : undefined,
     };
   }

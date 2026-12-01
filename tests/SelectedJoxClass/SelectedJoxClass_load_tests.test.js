@@ -81,3 +81,33 @@ test('refuses a missing, wrong-case, mismatched, malformed or redirected saved d
   await fs.symlink(unrelated, path.join(root, 'schemas', 'Redirect'), 'junction');
   await assert.rejects(loadSelectedJoxClass(root, {}, { ...target, schema: 'Redirect' }), /redirect/i);
 });
+test('follows saved schema ancestry for an empty application class without matching an unrelated schema', async t => {
+  const { root } = await fixture(t);
+  const save = async (file, text) => {
+    const target = path.join(root, 'schemas', file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, text);
+    return target;
+  };
+  await save('App.jox', '<Schema name="App"><superschema name="Platform"/></Schema>');
+  await save('Platform.jox', '<Schema name="Platform"><superschema name="RootSchema"/></Schema>');
+  await save('App/types/App.jox', '<Class name="App"><superclass name="AppBase"/></Class>');
+  const parent = await save('Platform/types/AppBase.jox', '<Class name="AppBase"><superclass name="Object"/><ExternalPrimAttribute name="enabled"><type name="Boolean"/></ExternalPrimAttribute><JadeMethod name="run"><source>run();</source></JadeMethod><Constant name="Version"><source>12</source></Constant></Class>');
+  await save('Unrelated/types/AppBase.jox', '<incorrect/>');
+  const { loadSavedSuperclasses } = require('../../extension/src/selected-jox-class');
+  const snapshot = await loadSelectedJoxClass(root, {}, { schema: 'App', name: 'App' });
+  const ancestors = await loadSavedSuperclasses(snapshot);
+  assert.deepEqual(ancestors.classes.map(({schema,name,file}) => [schema,name,file]), [['Platform','AppBase',parent]]);
+  assert.deepEqual(ancestors.classes[0].members.map(({kind,name}) => [kind,name]), [
+    ['property','enabled'], ['method','run'], ['constant','Version'],
+  ]);
+  assert.equal(ancestors.unavailable, 'Object');
+});
+
+test('handles qualified superclass and detects a saved inheritance cycle', async t => {
+  const { root, write } = await fixture(t);
+  await write('Ledger', '<Class name="Widget"><superclass name="Other::Widget"/></Class>');
+  await write('Other', '<Class name="Widget"><superclass name="Ledger::Widget"/></Class>');
+  const { loadSavedSuperclasses } = require('../../extension/src/selected-jox-class');
+  await assert.rejects(loadSavedSuperclasses(await loadSelectedJoxClass(root, {}, {schema:'Ledger', name:'Widget'})), /inheritance cycle/i);
+});

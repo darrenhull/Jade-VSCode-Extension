@@ -151,6 +151,49 @@ test('class search rechecks readiness and queries the active returned project in
  assert.equal(oldQueries,0);assert.ok(newQueries>0);assert.ok(ready>=2);
 });
 
+test('Object Explorer magnifier searches only the selected native Working schema and opens selected saved source',async()=>{
+ const f=setup(),calls=[],opened=[];
+ const project={folder:f.folder};
+ const workspace={folders:()=>[f.folder],project:()=>project,ensurePrepared:async()=>assert.fail('Working search prepared saved sources')};
+ const view=require('../../extension/src/native-source-catalogue').registerNativeSourceCatalogue(f.vscode,f.context,workspace,{
+  openWorkingClass:async(project,identity)=>opened.push({project,identity})
+ });
+ let connected=false,connections=0,allowConnect=false;
+ f.vscode.window.showInformationMessage=async(_message,action)=>allowConnect?action:undefined;
+ f.vscode.window.showQuickPick=async(items,{title})=>{
+  assert.equal(title,'Choose a Working schema');
+  return items.find(item=>item.label==='Pets');
+ };
+ const binding={id:'one-working',isCurrent:()=>connected,schemas:async offset=>{
+  calls.push(['schemas',offset]);return {rows:[{name:'Pets',oid:'1.0',total:1}],next_offset:null};
+ },searchClasses:async(schema,filter)=>{
+  assert.equal(schema,'Pets');
+  calls.push(['classes',schema,filter.query,filter.offset]);
+  return {items:[{schema,name:'Fish',oid:'2.0'}],offset:filter.offset,total:1,limit:100,hasMore:false,nextOffset:null};
+ }};
+ view.bindWorkingInspector({workingCatalogue:()=>connected?binding:undefined,hasWorkingConfiguration:async()=>true,
+  connectWorkingProject:async()=>{connections++;connected=true;},onDidChangeCatalogue:()=>({dispose(){}})});
+ const magnifier=f.commands.get('jadeNative.browseObjectExplorerClasses');
+ await magnifier();
+ assert.deepEqual(calls,[]);
+ assert.equal(connections,0);
+ allowConnect=true;
+ await magnifier();
+ assert.equal(connections,1);
+ assert.deepEqual(calls,[['schemas',0],['classes','Pets','',0]]);
+ const panel=f.panels.at(-1);
+ await panel.receive({command:'ready'});
+ await panel.receive({command:'query',query:'Fi',schema:undefined,offset:100});
+ assert.deepEqual(calls.at(-1),['classes','Pets','Fi',100]);
+ const page=panel.sent.filter(row=>row.command==='catalogue').at(-1).page;
+ await panel.receive({command:'open',id:page.items[0].browserId});
+ assert.deepEqual(opened,[{project,identity:{schema:'Pets',name:'Fish'}}]);
+ connected=false;
+ await panel.receive({command:'open',id:page.items[0].browserId});
+ assert.equal(opened.length,1);
+ assert.ok(panel.sent.some(row=>row.command==='error'&&/connection changed/i.test(row.message)));
+});
+
 test('class search keeps one local project through a pending schema query when the selected folder changes',async()=>{
  const f=setup(),calls=[];let release;
  const make=(name,folder)=>({folder,provider:{snapshot:{},query:async request=>{calls.push({name,...request});

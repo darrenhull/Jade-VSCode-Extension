@@ -102,7 +102,12 @@
       },
       {
         "command": "jadeNative.browseSourceClasses",
-        "title": "Jade: Browse Workspace Classes",
+        "title": "Jade: Browse Saved Workspace Classes",
+        "icon": "$(search)"
+      },
+      {
+        "command": "jadeNative.browseObjectExplorerClasses",
+        "title": "Jade: Search Object Explorer Classes",
         "icon": "$(search)"
       },
       {
@@ -577,7 +582,7 @@
           "group": "objects@3"
         },
         {
-          "command": "jadeNative.browseSourceClasses",
+          "command": "jadeNative.browseObjectExplorerClasses",
           "when": "view == jadeNative.classes",
           "group": "navigation@1"
         },

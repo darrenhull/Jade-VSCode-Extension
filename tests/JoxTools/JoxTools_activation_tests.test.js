@@ -17,7 +17,7 @@ async function activate(empty=false){
   if(name==='vscode')return f.vscode;
   if(name==='./cli-client')return{CliWorkingSession:class{constructor(){return f.client;}}};
   if(name==='./cli-gateway')return{configure(){}};
-  if(name==='./object-explorer')return{registerObjectExplorer:()=>({releaseForOperation:async()=>{}})};
+  if(name==='./object-explorer')return{registerObjectExplorer:()=>({releaseForOperation:async()=>{},onDidChangeCatalogue:()=>({dispose(){}})})};
   assert.ok(!['./sidebar','./language-tools','./workspace-index','./SourceIndexCache','./class-view','./testing','./navigation'].includes(name),'Active JOX activation loaded legacy handlers: '+name);
   return name.startsWith('./')?require(path.join(extension,name.slice(2))):require(name);
  };

@@ -8,7 +8,8 @@ function registerJoxWorkspace(vscode, context, options) {
   const workspace = new NativeSourceWorkspace({ vscode, client: options.client, configFor: options.configFor });
   workspace.register(context);
   const classWorkspaces = require('./native-class-workspaces').registerNativeClassWorkspaces(vscode, context, workspace, {
-    back: () => classCatalogue.show(), instances: row => options.instances?.(row)
+    back: row => row.saved ? vscode.commands.executeCommand('jadeNative.classes.focus') : classCatalogue.show(),
+    instances: row => options.instances?.(row)
   });
   const classView = registerNativeSourceExplorer(vscode, context, workspace, classWorkspaces);
   const classCatalogue = require('./native-source-catalogue').registerNativeSourceCatalogue(vscode, context, workspace, classWorkspaces);
@@ -28,6 +29,10 @@ function registerJoxWorkspace(vscode, context, options) {
   const commands = require('./native-source-commands').registerNativeSourceCommands(vscode, context, workspace, testing, { reportDiagnostic });
   require('./jox-workspace-sync').registerJoxWorkspaceSync(vscode, context, workspace);
   const workspaces = vscode.notebooks && require('./native-source-workspaces').registerNativeSourceWorkspaces(vscode, context, workspace, options.client);
-  return { workspace, classView: { ...classView, workspaces: classWorkspaces, catalogue: classCatalogue }, language, testing, workspaces, commands, nativeTests: options.client };
+  const bindWorkingInspector = inspector => {
+    classView.bindWorkingInspector(inspector);
+    classCatalogue.bindWorkingInspector(inspector);
+  };
+  return { workspace, classView: { ...classView, bindWorkingInspector, workspaces: classWorkspaces, catalogue: classCatalogue }, language, testing, workspaces, commands, nativeTests: options.client };
 }
 module.exports = { registerJoxWorkspace };

@@ -6,15 +6,22 @@ const { decodeSourceBytes } = require('./source-file-text');
 const { resolveSchemaFolder } = require('./schema-folder');
 
 const memberKinds = new Map([
-  ['PrimAttribute', 'property'], ['CompAttribute', 'property'],
-  ['ImplicitInverseRef', 'reference'], ['ExplicitInverseRef', 'reference'],
-  ['JadeMethod', 'method'], ['JadeInterfaceMethod', 'method'],
-  ['ExternalMethod', 'method'], ['JadeImportedMethod', 'method'],
+  ['Attribute', 'property'], ['PrimAttribute', 'property'], ['CompAttribute', 'property'],
+  ['ExternalPrimAttribute', 'property'], ['JadeDynamicPrimAttribute', 'property'],
+  ['JadeDynamicCompAttribute', 'property'], ['RelationalAttribute', 'property'], ['ActiveXAttribute', 'property'],
+  ['Reference', 'reference'], ['ImplicitInverseRef', 'reference'], ['ExplicitInverseRef', 'reference'],
+  ['ExternalReference', 'reference'], ['JadeDynamicImplicitInverseRef', 'reference'],
+  ['Method', 'method'], ['JadeMethod', 'method'], ['JadeInterfaceMethod', 'method'],
+  ['ExternalMethod', 'method'], ['JadeImportedMethod', 'method'], ['JadeWebServicesMethod', 'method'],
   ['Constant', 'constant'],
 ]);
 const typeTags = new Set(['Class', 'GUIClass', 'CollClass', 'JadeImportedClass',
-  'ExternalClass', 'JadeInterface', 'PrimType']);
+  'ExternalClass', 'ExternalCollClass', 'ExceptionClass', 'JadeInterface', 'PrimType',
+  'JadeWebServicesClass', 'JadeWebServiceConsumerClass', 'JadeWebServiceProviderClass',
+  'JadeWebServiceSoapHeaderClass']);
 const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_ANCESTORS = 64;
+const MAX_LOOKUPS = 256;
 
 function contained(parent, child) {
   const relative = path.relative(parent, child);
@@ -38,7 +45,7 @@ async function repositoryRoot(start) {
   }
 }
 
-async function readClassFile(projectRoot, config, { schema, name }) {
+async function sourceRoot(projectRoot, config) {
   const configured = config.workspaceRoots ?? [projectRoot];
   if (!Array.isArray(configured) || configured.length !== 1 || typeof configured[0] !== 'string')
     throw Error('Choose exactly one saved JOX source root for the selected class.');
@@ -47,18 +54,24 @@ async function readClassFile(projectRoot, config, { schema, name }) {
   const location = resolveSchemaFolder(base, config.schemaPath);
   if (!contained(root, location))
     throw Error('The configured schemaPath escapes the selected JOX source root.');
-  const relativeParts = [schema, 'types', name + '.jox'];
-  let selected = location;
+  const physicalRoot = await fs.realpath(root);
+  const directory = await fs.realpath(location);
+  if (!contained(physicalRoot, directory))
+    throw Error('The configured schemaPath redirects outside the selected JOX source root.');
+  return directory;
+}
+
+async function readSavedFile(directory, relativeParts) {
+  let selected = directory;
   try {
     for (const [index, component] of relativeParts.entries()) {
       selected = path.join(selected, component);
       const entry = await fs.lstat(selected);
-      if (entry.isSymbolicLink() || !(index === 2 ? entry.isFile() : entry.isDirectory()))
+      if (entry.isSymbolicLink() || !(index === relativeParts.length - 1 ? entry.isFile() : entry.isDirectory()))
         throw Error('The saved JOX path is redirected or invalid: ' + selected);
     }
-    const physicalRoot = await fs.realpath(root);
     const file = await fs.realpath(selected);
-    if (!contained(physicalRoot, file)) throw Error('The saved JOX path redirects outside the selected source root.');
+    if (!contained(directory, file)) throw Error('The saved JOX path redirects outside the selected source root.');
     const handle = await fs.open(file, 'r');
     try {
       const before = await handle.stat();
@@ -77,13 +90,12 @@ async function readClassFile(projectRoot, config, { schema, name }) {
       return { file, text: decodeSourceBytes(content.subarray(0, used)) };
     } finally { await handle.close(); }
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-      throw Error('No saved JOX file is available for ' + schema + '::' + name + ' in the selected checkout.');
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return;
     throw error;
   }
 }
 
-function parseClass(text, file, { schema, name }) {
+function parseClass(text, file, { schema, name }, directory) {
   const parser = sax.parser(true, { trim: false, normalize: false });
   const stack = [], members = [], ids = new Set();
   let root, superclass;
@@ -129,7 +141,7 @@ function parseClass(text, file, { schema, name }) {
     ids.add(id);
     const end = parser.position;
     members.push({ id, name: entry.name, kind, owner: name, schema,
-      detail: [entry.type, entry.access].filter(Boolean).join(' · '),
+      access: entry.access, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
       start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd,
       text: entry.text || text.slice(entry.start, end) });
   };
@@ -139,14 +151,97 @@ function parseClass(text, file, { schema, name }) {
   } catch (cause) {
     throw Error('Cannot read saved JOX ' + file + '. ' + cause.message, { cause });
   }
-  return { file, schema, name, superclass, members, start: root.start, end: root.bodyStart, text };
+  return { file, directory, schema, name, superclass, members, start: root.start, end: root.bodyStart, text };
+}
+
+async function readClass(directory, target) {
+  const source = await readSavedFile(directory, [target.schema, 'types', target.name + '.jox']);
+  if (!source) return;
+  return parseClass(source.text, source.file, target, directory);
 }
 
 async function loadSelectedJoxClass(projectRoot, config, target) {
   if (!identifier(target?.schema) || !identifier(target?.name))
     throw Error('Invalid schema-qualified saved JOX class.');
-  const { file, text } = await readClassFile(projectRoot, config, target);
-  return parseClass(text, file, target);
+  const directory = await sourceRoot(projectRoot, config);
+  const snapshot = await readClass(directory, target);
+  if (!snapshot)
+    throw Error('No saved JOX file is available for ' + target.schema + '::' + target.name + ' in the selected checkout.');
+  return snapshot;
 }
 
-module.exports = { loadSelectedJoxClass };
+function readSuperschema({ file, text }, schema) {
+  const parser = sax.parser(true);
+  let depth = 0, parent, seenRoot = false;
+  parser.ondoctype = () => { throw Error('DOCTYPE is not supported in saved JOX.'); };
+  parser.onerror = error => { throw error; };
+  parser.onopentag = ({ name, attributes }) => {
+    if (!depth) {
+      if (seenRoot || name !== 'Schema' || attributes.name !== schema)
+        throw Error('The saved JOX file does not declare schema ' + schema + '.');
+      seenRoot = true;
+    } else if (depth === 1 && name === 'superschema') {
+      if (parent || !identifier(attributes.name)) throw Error('Invalid saved superschema in ' + schema + '.');
+      parent = attributes.name;
+    }
+    ++depth;
+  };
+  parser.onclosetag = () => { --depth; };
+  try {
+    parser.write(text).close();
+    if (!seenRoot) throw Error('The saved JOX file does not declare schema ' + schema + '.');
+  } catch (cause) {
+    throw Error('Cannot read saved JOX ' + file + '. ' + cause.message, { cause });
+  }
+  return parent;
+}
+
+async function loadSavedSuperclasses(snapshot) {
+  const { directory } = snapshot, classes = [], headers = new Map(), visitedClasses = new Set();
+  let lookups = 0, characters = 0;
+  function checkLimit(text) {
+    characters += text?.length || 0;
+    if (lookups > MAX_LOOKUPS || characters > MAX_BYTES * 2)
+      throw Error('The saved JOX inheritance lookup exceeded its limits.');
+  }
+  async function findParent(schema, reference) {
+    const parts = reference.split('::');
+    if (parts.length > 2 || !parts.every(identifier))
+      return;
+    if (parts.length === 2) {
+      ++lookups;
+      checkLimit();
+      return readClass(directory, { schema: parts[0], name: parts[1] });
+    }
+    const visitedSchemas = new Set();
+    while (schema) {
+      if (visitedSchemas.has(schema)) throw Error('Saved JOX schema inheritance cycle at ' + schema + '.');
+      visitedSchemas.add(schema);
+      ++lookups; checkLimit();
+      const parent = await readClass(directory, { schema, name: reference });
+      if (parent) return parent;
+      if (!headers.has(schema)) {
+        ++lookups; checkLimit();
+        const source = await readSavedFile(directory, [schema + '.jox']);
+        checkLimit(source?.text);
+        headers.set(schema, source && readSuperschema(source, schema));
+      }
+      schema = headers.get(schema);
+    }
+  }
+  let current = snapshot;
+  while (current.superclass) {
+    const key = current.schema + '::' + current.name;
+    if (visitedClasses.has(key)) throw Error('Saved JOX class inheritance cycle at ' + key + '.');
+    visitedClasses.add(key);
+    const parent = await findParent(current.schema, current.superclass);
+    if (!parent) return { classes, unavailable: current.superclass };
+    if (classes.length >= MAX_ANCESTORS) throw Error('The saved JOX class inheritance depth exceeded its limit.');
+    checkLimit(parent.text);
+    classes.push(parent);
+    current = parent;
+  }
+  return { classes };
+}
+
+module.exports = { loadSelectedJoxClass, loadSavedSuperclasses };

@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { createClassWorkspaces } = require('./class-workspace');
-const { loadSelectedJoxClass } = require('./selected-jox-class');
+const { loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
 const groupNames = { property: 'Properties', reference: 'References', method: 'Methods', typeMethod: 'Type methods', constant: 'Constants', key: 'Collection keys', base: 'Inheritance' };
 
 function nativeMember(entity, owner = entity.qualifiedName?.type) {
@@ -37,32 +37,81 @@ function createNativeClassWorkspaceModel({ workspace } = {}) {
   };
 }
 
-function savedClassSnapshot(row, state) {
+function inheritedDeclarations(snapshot, classes) {
+  const members = snapshot.members.map(member => ({ member, origin: snapshot }));
+  const memberKey = member => JSON.stringify([member.kind === 'reference' ? 'property' : member.kind, member.name]);
+  const seen = new Set(snapshot.members.map(memberKey));
+  for (const origin of classes) {
+    for (const member of origin.members) {
+      const key = memberKey(member);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (member.access !== 'private')
+        members.push({ member: { ...member, inherited: true, declaringClass: origin.name, declaringSchema: origin.schema }, origin });
+    }
+  }
+  return members;
+}
+
+async function savedClassSnapshot(row, state, fileUri) {
+  if (row.saved.error) throw row.saved.error;
   const { snapshot } = row.saved;
+  const hierarchy = state.includeInherited && snapshot.superclass
+    ? await (row.saved.inheritance ??= loadSavedSuperclasses(snapshot)
+      .catch(error => ({ classes: [], error: error.message })))
+    : { classes: [] };
+  if (row.saved.snapshot === snapshot) row.saved.visibleAncestors = hierarchy.classes;
   const query = (state.query || '').toLowerCase();
-  const members = snapshot.members.filter(member => (!state.kind || state.kind === 'all' || state.kind === member.kind) &&
+  const declarations = inheritedDeclarations(snapshot, hierarchy.classes);
+  const members = declarations.filter(({ member }) => (!state.kind || state.kind === 'all' || state.kind === member.kind) &&
     (!query || member.name.toLowerCase().includes(query)));
   const groups = new Map(), counts = new Map();
-  for (const member of snapshot.members) {
+  for (const { member } of declarations) {
     const label = groupNames[member.kind];
     counts.set(label, (counts.get(label) || 0) + 1);
   }
   const offset = state.offset || 0;
-  const display = ({ text, start, end, sourceStart, sourceEnd, ...member }) => ({ ...member,
-    ...(member.kind === 'constant' ? { detail: text.slice(0, 512) } : {}), file: row.file });
-  for (const member of members.slice(offset, offset + 100)) {
-    const label = groupNames[member.kind];
+  const display = ({ member: { text, start, end, sourceStart, sourceEnd, ...member }, origin }) => ({ ...member,
+    ...(member.kind === 'constant' ? { detail: text.slice(0, 512) } : {}), file: fileUri(origin.file) });
+  for (const entry of members.slice(offset, offset + 100)) {
+    const label = groupNames[entry.member.kind];
     if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push(display(member));
+    groups.get(label).push(display(entry));
   }
-  const selected = snapshot.members.find(member => member.id === state.selectedId);
+  const selected = declarations.find(({ member }) => member.id === state.selectedId);
+  const parent = hierarchy.classes[0];
+  const inheritedReason = hierarchy.error || (hierarchy.unavailable
+    ? 'Saved JOX was unavailable for superclass ' + hierarchy.unavailable + '.'
+    : 'Inherited members come from the saved superclass files in this checkout.');
   return { identity: { provider: row.provider, projectId: row.projectId, entityId: row.entityId,
     name: snapshot.name, owner: snapshot.name, schema: snapshot.schema, superclass: snapshot.superclass,
     qualifiedName: snapshot.schema + '::' + snapshot.name, projectRoot: row.project.folder.uri.fsPath, file: row.file },
     groups: [...groups].map(([label, items]) => ({ label, items })),
     selected: selected && display(selected), total: members.length, offset, hasMore: offset + 100 < members.length,
-    inheritedAvailable: false, inheritedReason: 'This view lists members declared in the saved class file.',
-    overview: { source: row.file, counts: [...counts].map(([label, count]) => ({ label, count })) } };
+    inheritedAvailable: Boolean(snapshot.superclass), inheritedReason: snapshot.superclass ? inheritedReason : undefined,
+    ...(members.length ? {} : declarations.length ? {
+      emptyTitle: 'No members match these filters',
+      emptyDetail: 'Try another name or clear the filters.',
+    } : {
+      emptyTitle: 'No members declared in this saved class',
+      emptyDetail: state.includeInherited && (hierarchy.unavailable || hierarchy.error)
+        ? inheritedReason
+        : snapshot.superclass && !state.includeInherited ? 'Select Inherited to look for saved superclass members.' : undefined,
+      emptyClearFilters: false,
+    }),
+    overview: { source: row.file, counts: [...counts].map(([label, count]) => ({ label, count })),
+      ...(parent ? { superclassIdentity: { schema: parent.schema, name: parent.name } } : { superclassReason: inheritedReason }) } };
+}
+
+function normalizeLineEndings(text) {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+function savedSourcePosition(vscode, text, offset) {
+  // JOX positions belong to the raw file. VS Code may normalize its line endings
+  // on open, but the line and UTF-16 column of a declaration stay the same.
+  const lines = normalizeLineEndings(text.slice(0, offset)).split('\n');
+  return new vscode.Position(lines.length - 1, lines.at(-1).length);
 }
 
 function registerNativeClassWorkspaces(vscode, context, workspace, options = {}) {
@@ -81,19 +130,31 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
   const originalSaved = async (row, id) => {
     const snapshot = await loadSaved(row.project, row.saved.target);
     if (row.file !== vscode.Uri.file(snapshot.file).toString()) throw Error('The saved JOX source moved. Reopen the class from Object Explorer.');
-    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(snapshot.file));
-    const member = id ? snapshot.members.find(value => value.id === id) : snapshot;
-    if (!member) throw Error('This member is no longer declared in the saved JOX file.');
-    const exactText = document.getText() === snapshot.text;
-    if (!exactText && !document.isDirty)
+    let origin = snapshot, member = id ? snapshot.members.find(value => value.id === id) : snapshot;
+    if (!member && id) {
+      const ancestors = (await loadSavedSuperclasses(snapshot)).classes;
+      const inherited = inheritedDeclarations(snapshot, ancestors).find(entry => entry.member.id === id);
+      if (inherited) ({ origin, member } = inherited);
+    }
+    if (!member) throw Error('This member is no longer available in the saved JOX class.');
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(origin.file));
+    const text = document.getText();
+    const exactText = text === origin.text;
+    const sameSource = exactText || normalizeLineEndings(text) === normalizeLineEndings(origin.text);
+    if (!sameSource && !document.isDirty)
       throw Error('VS Code decoded the saved JOX differently. Open it with its source encoding.');
-    const selection = exactText ? new vscode.Range(document.positionAt(member.sourceStart ?? member.start),
-      document.positionAt(member.sourceEnd ?? member.end)) : undefined;
+    let selection;
+    if (sameSource) {
+      const position = offset => exactText ? document.positionAt(offset) : savedSourcePosition(vscode, origin.text, offset);
+      selection = new vscode.Range(position(member.sourceStart ?? member.start), position(member.sourceEnd ?? member.end));
+    }
     return vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside, preview: false, selection });
   };
   const shell = createClassWorkspaces(vscode, context, {
-    load: (row, state) => row.saved ? savedClassSnapshot(row, state) : model.load(row, state),
+    load: (row, state) => row.saved ? savedClassSnapshot(row, state, file => vscode.Uri.file(file).toString()) : model.load(row, state),
     onOriginal: (row, id) => row.saved ? originalSaved(row, id) : original(row, id),
+    onDeclaringClass: (row, member) => row.saved && originalSaved(row, member.id),
+    onSuperclass: (row, target) => row.saved && openWorkingClass(row.project, target),
     onBack: row => options.back?.(row),
     onInstances: row => options.instances?.({ schema: row.entity.qualifiedName?.schema, className: row.entity.name, projectRoot: row.project.folder.uri.fsPath })
   });
@@ -117,14 +178,18 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       if (!selected) throw Error('The saved JOX class could not be resolved by the native source provider.');
       return vscode.commands.executeCommand(command, selected, methods);
     };
-    const view = shell.attach({ document, panel, row, services: {
+    const view = shell.attach({ document, panel, row,
+      initialIncludeInherited: Boolean(row.saved.snapshot.superclass && !row.saved.snapshot.members.length), services: {
       currentDocument: () => document,
       async openMember(member) {
-        const selected = row.saved.snapshot.members.find(value => value.id === member.id);
-        if (!selected) return;
+        const entries = inheritedDeclarations(row.saved.snapshot, row.saved.visibleAncestors || []);
+        const entry = entries.find(value => value.member.id === member.id);
+        if (!entry) return;
+        const selected = entry.member;
         return { available: true, readOnly: true, owner: selected.owner, member: selected.name, kind: selected.kind,
           text: selected.text.slice(0, 65536), reason: 'Saved JOX preview. Open Original Source to edit the file.',
-          uri, version: document.version, dirty: document.isDirty };
+          ...(selected.inherited ? { canOpenDeclaring: true } : {}),
+          uri: vscode.Uri.file(entry.origin.file).toString(), version: document.version, dirty: document.isDirty };
       },
       save: () => document.save(),
       build: () => sourceAction('jadeNative.compileClass'),
@@ -140,9 +205,13 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
         if (disposed || current !== revision) return;
         if (uri !== vscode.Uri.file(snapshot.file).toString()) throw Error('The saved JOX source moved.');
         row.saved.snapshot = snapshot;
+        row.saved.inheritance = row.saved.visibleAncestors = row.saved.error = undefined;
         await view.refresh();
       } catch (error) {
-        if (!disposed && current === revision) workspace.reportError?.(error);
+        if (!disposed && current === revision) {
+          row.saved.error = error;
+          await view.refresh();
+        }
       }
     };
     const watcher = vscode.workspace.createFileSystemWatcher && vscode.workspace.createFileSystemWatcher(
@@ -250,6 +319,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     if (existing) {
       if (existing.row.project !== project) throw Error('The saved JOX is already open for another Working project.');
       existing.row.saved.snapshot = row.saved.snapshot;
+      existing.row.saved.inheritance = existing.row.saved.visibleAncestors = existing.row.saved.error = undefined;
       existing.panel.reveal(existing.panel.viewColumn);
       await existing.view.refresh();
       return { opened: true, reused: true, uri: row.file };

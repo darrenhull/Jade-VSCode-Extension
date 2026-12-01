@@ -2,6 +2,47 @@
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const { registerJoxWorkspace } = require('../../extension/src/register-jox-workspace');
 const { setup } = require('./fixtures/vscode.cjs');
+test('changing workspace folders invalidates the tree without preparing its saved sources', async () => {
+  const f = setup(), registered = registerJoxWorkspace(f.vscode, f.context, { client: f.client, configFor: () => f.config });
+  let invalidations=0;
+  registered.classView.provider.onDidChangeTreeData(() => invalidations++);
+  f.changed.fire({ added:[f.folder], removed:[] });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(invalidations>0);
+  assert.equal(f.requests.some(value=>value.command==='source.semantic.prepare'),false);
+  await registered.classView.refresh();
+  assert.ok(f.requests.some(value=>value.command==='source.semantic.prepare'),'An explicit Refresh still prepares saved source');
+});
+
+test('Back from a saved Working class focuses the existing Object Explorer without Git source preparation', async t => {
+  const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),{pathToFileURL}=require('node:url');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'0.23.21-alpha.22-saved-class-back-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const filename=path.join(root,'schemas','Ledger','types','Widget.jox');
+  const text='<Class name="Widget"><JadeMethod name="run"><source>run();</source></JadeMethod></Class>';
+  await fs.mkdir(path.dirname(filename),{recursive:true});
+  await fs.writeFile(filename,text);
+  const f=setup({reply:(command)=>command==='source.semantic.prepare'
+    ?{code:130,passed:false,cancelled:true,report:{error:'Git source comparison cancelled'}}:undefined});
+  const file=value=>f.vscode.Uri.parse(pathToFileURL(value).href);
+  const folder={uri:file(root),name:'Working'};
+  const document={uri:file(filename),isDirty:false,getText:()=>text};
+  f.vscode.Uri.file=file;
+  f.vscode.workspace.workspaceFolders=[folder];
+  f.vscode.workspace.getWorkspaceFolder=()=>folder;
+  f.vscode.workspace.openTextDocument=async()=>document;
+  let focused=0;
+  f.commands.set('jadeNative.classes.focus',()=>{focused++;});
+  const registered=registerJoxWorkspace(f.vscode,f.context,{client:f.client,configFor:()=>({})});
+  await registered.classView.workspaces.openWorkingClass(registered.workspace.project(folder),{schema:'Ledger',name:'Widget'});
+  const panel=f.panels.at(-1);
+  await panel.receive({command:'ready'});
+  assert.equal(panel.sent.find(row=>row.command==='workspace').snapshot.identity.qualifiedName,'Ledger::Widget');
+  await panel.receive({command:'backToClasses'});
+  assert.equal(f.requests.some(value=>value.command==='source.semantic.prepare'),false);
+  assert.equal(panel.sent.some(value=>value.message==='Git source comparison cancelled'),false);
+  assert.equal(focused,1);
+});
 test('JOX activation registers a native file system and paged native source tree without a CLS index', async () => {
   const f = setup({ reply: (command, request) => {
     if (command !== 'source.semantic.query') return;
@@ -83,7 +124,10 @@ test('shipped activation uses one shared CLI and never loads legacy source index
     if (name === 'vscode') return f.vscode;
     if (name === './cli-client') return { CliWorkingSession: class { constructor() { return f.client; } } };
     if (name === './cli-gateway') return { configure: value => { assert.ok(value === f.client || value === undefined); } };
-    if (name === './object-explorer') return { registerObjectExplorer: (_vscode, _context, options) => { inspection = options; return { releaseForOperation: async () => {} }; } };
+    if (name === './object-explorer') return { registerObjectExplorer: (_vscode, _context, options) => {
+      inspection = options;
+      return { releaseForOperation: async () => {}, onDidChangeCatalogue: () => ({ dispose() {} }) };
+    } };
     if (['./language-tools', './workspace-index', './SourceIndexCache', './class-view', './testing', './navigation'].includes(name)) assert.fail('JOX activation loaded legacy machinery: ' + name);
     return name.startsWith('./') ? require('../../extension/src/' + name.slice(2)) : require(name);
   };

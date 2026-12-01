@@ -86,7 +86,10 @@
       const total=snapshot.total || 0,offset=snapshot.offset ?? snapshot.state?.offset ?? 0,count=buttons.length;
       text("page-status",count?`${offset+1}–${offset+count} of ${total}`:`0 of ${total}`);text("member-count",String(total));
       byId("previous").disabled=offset===0;byId("next").disabled=!(snapshot.hasMore ?? offset+count<total);
-      byId("empty-state").hidden=count!==0 || !snapshot.state?.query && snapshot.state?.kind==="all";
+      byId("empty-state").hidden=count!==0 || !snapshot.emptyTitle && !snapshot.state?.query && snapshot.state?.kind==="all";
+      text("empty-title",snapshot.emptyTitle || "No members match");
+      text("empty-detail",snapshot.emptyTitle ? snapshot.emptyDetail || "" : "Try another name or clear the filters.");
+      byId("clear-search").hidden=snapshot.emptyClearFilters===false;
     }
     function render(value,focus) {
       snapshot=value;selectedId=value.state?.selectedId || "";

@@ -4,6 +4,8 @@ Object Explorer uses the existing read-only Database Objects connection to show 
 
 Selecting a deployed class opens its saved JOX class, if present. Source search and tests continue to use saved source.
 
+Object Explorer search loads classes only for the selected Working schema. The Class Workspace can read saved superclass files to show inherited members. Returning from the saved class view focuses Object Explorer.
+
 # 0.23.21-alpha.20 - Faster Working database catalogue
 
 Database Objects loads the Working database schema list without reading every class first. Expanding a schema loads classes for that schema through the same read-only inspection connection. Database Objects continues to use its existing connection and sign-on controls.

@@ -48,6 +48,11 @@ test('Object Explorer borrows the scoped Working catalogue without another conne
   const schema=(await f.controller.provider.getChildren()).find(row=>row.name==='Pets');
   await f.controller.provider.getChildren(schema);
   assert.equal(n.calls.filter(row=>row.view==='classes').length,1,'Both trees use the same class page cache');
+  await assert.rejects(binding.searchClasses(undefined,{query:'Fish'}),/choose.*schema/i);
+  const searched=await binding.searchClasses('Pets',{query:'Fish259'});
+  assert.equal(searched.items[0].name,'Fish259');
+  assert.deepEqual(n.calls.at(-1),{schema:'Pets',query:'Fish259',offset:0,limit:100,view:'classes',snapshotId:'snapshot-A',includeSystem:false});
+  assert.ok(n.calls.filter(row=>row.view==='classes').every(row=>row.schema==='Pets'));
   assert.equal(f.clients.length,1);
   assert.ok(changes>0);
   n.replace();

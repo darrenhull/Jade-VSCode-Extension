@@ -104,7 +104,8 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
     events.fire();
   };
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshClassView', refresh));
-  if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { void refresh().catch(error => workspace.reportError(error)); }));
+  if (vscode.workspace.onDidChangeWorkspaceFolders)
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => events.fire()));
   return { provider, view, open, refresh, changed: async project => { await classWorkspaces.refresh(project); events.fire(); },
     bindWorkingInspector(value) {
       inspector = value;
