@@ -1,21 +1,53 @@
 'use strict';
 const {EditorState,Compartment}=require('@codemirror/state');
 const {EditorView,keymap,lineNumbers,highlightActiveLine,drawSelection}=require('@codemirror/view');
-const {indentOnInput,bracketMatching,syntaxHighlighting,HighlightStyle,StreamLanguage}=require('@codemirror/language');
+const {indentOnInput,bracketMatching,syntaxHighlighting,StreamLanguage}=require('@codemirror/language');
 const {autocompletion,completionKeymap}=require('@codemirror/autocomplete');
 const {defaultKeymap,indentWithTab}=require('@codemirror/commands');
-const {tags}=require('@lezer/highlight');
+const {tags,tagHighlighter,highlightTree}=require('@lezer/highlight');
 const {setDiagnostics}=require('@codemirror/lint');
 const {normalized,toSourceOffset,toEditorOffset,sourceInsertion}=require('./method-editor-projection');
-const keyword=/^(?:begin|end|vars|constants|if|then|else|elseif|endif|while|do|endwhile|foreach|in|endforeach|return|create|delete|transient|persistent|updating|unitTest|epilog|self|inheritMethod|null|true|false)\b/i;
-const jade=StreamLanguage.define({startState:()=>({comment:false,quote:null}),token(stream,state){
- if(state.comment){if(stream.skipTo('*/')){stream.match('*/');state.comment=false;}else stream.skipToEnd();return 'comment';}
+const keyword=/^(?:begin|end|vars|constants|if|then|else|elseif|endif|while|do|endwhile|foreach|in|endforeach|for|to|step|endfor|reversed|repeat|until|return|continue|break|create|delete|transient|persistent|updating|unitTest|epilog|rescue|on|raise|retry|self|inheritMethod|null|true|false|beginTransaction|commitTransaction|abortTransaction|beginTransientTransaction|commitTransientTransaction|abortTransientTransaction|protected|public|private|abstract|final|typeMethod|input|output|io|condition|webService|serverExecution|clientExecution)\b/i;
+const type=/^(?:String|StringUtf8|Integer|Integer64|Boolean|Object|Any|Class|Date|Time|TimeStamp|Timestamp|TimeStampInterval|TimeStampOffset|Decimal|Real|Binary|Byte|Character|MemoryAddress|Point|StringArray|IntegerArray|ObjectArray|Exception|Process|Schema)\b/;
+const jade=StreamLanguage.define({startState:()=>({commentEnd:null,quote:null}),token(stream,state){
+ if(state.commentEnd){if(stream.skipTo(state.commentEnd)){stream.match(state.commentEnd);state.commentEnd=null;}else stream.skipToEnd();return 'comment';}
  if(state.quote){while(!stream.eol()){const c=stream.next();if(c==='\\'){stream.next();continue;}if(c===state.quote){if(stream.peek()===c){stream.next();continue;}state.quote=null;break;}}return 'string';}
- if(stream.eatSpace())return null;if(stream.match('//')){stream.skipToEnd();return 'comment';}if(stream.match('/*')){state.comment=true;return 'comment';}
- if(stream.match(/["'`]/)){state.quote=stream.current();return 'string';}if(stream.match(keyword))return 'keyword';if(stream.match(/^\d+(?:\.\d+)?/))return 'number';if(stream.match(/^[A-Za-z_]\w*/))return 'variableName';stream.next();return null;
+ if(stream.eatSpace())return null;if(stream.match('//')){stream.skipToEnd();return 'comment';}
+ if(stream.match('/*')){state.commentEnd='*/';return 'comment';}
+ if(stream.match('`')){state.commentEnd='`';return 'comment';}
+ if(stream.match(/["']/)){state.quote=stream.current();return 'string';}
+ if(stream.match(keyword))return 'keyword';if(stream.match(type))return 'typeName';
+ if(stream.match(/^(?:#[0-9a-f]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i))return 'number';
+ if(stream.match(/^[A-Za-z_]\w*/))return 'variableName';stream.next();return null;
 }});
 const theme=EditorView.theme({'&':{height:'100%',fontSize:'var(--vscode-editor-font-size,13px)',backgroundColor:'var(--vscode-editor-background)',color:'var(--vscode-editor-foreground)'},'.cm-scroller':{fontFamily:'var(--vscode-editor-font-family,monospace)',overflow:'auto'},'.cm-gutters':{backgroundColor:'var(--vscode-editorGutter-background)',color:'var(--vscode-editorLineNumber-foreground)',border:'none'},'.cm-content':{caretColor:'var(--vscode-editorCursor-foreground)'},'&.cm-focused .cm-cursor':{borderLeftColor:'var(--vscode-editorCursor-foreground)'},'.cm-tooltip':{backgroundColor:'var(--vscode-editorSuggestWidget-background)',color:'var(--vscode-editorSuggestWidget-foreground)',border:'1px solid var(--vscode-editorSuggestWidget-border)'},'.cm-activeLine':{backgroundColor:'var(--vscode-editor-lineHighlightBackground)'},'&.cm-focused':{outline:'none'}});
-const colors=HighlightStyle.define([{tag:tags.keyword,color:'var(--vscode-symbolIcon-keywordForeground,#569cd6)'},{tag:tags.string,color:'var(--vscode-debugTokenExpression-string,var(--vscode-editor-foreground))'},{tag:tags.comment,color:'var(--vscode-descriptionForeground,var(--vscode-editor-foreground))'},{tag:tags.number,color:'var(--vscode-debugTokenExpression-number,var(--vscode-editor-foreground))'}]);
+const colors = tagHighlighter([
+ { tag: tags.keyword, class: 'jade-syntax-keyword' },
+ { tag: tags.string, class: 'jade-syntax-string' },
+ { tag: tags.comment, class: 'jade-syntax-comment' },
+ { tag: tags.number, class: 'jade-syntax-number' },
+ { tag: tags.typeName, class: 'jade-syntax-type' }
+]);
+
+function highlightSource(element, source) {
+ // Keep unusually large methods selectable without generating a large DOM.
+ if (source.length > 262144) { element.textContent = source; return; }
+ const document = element.ownerDocument, fragment = document.createDocumentFragment();
+ let offset = 0;
+ const plain = end => {
+  if (end > offset) fragment.append(document.createTextNode(source.slice(offset, end)));
+ };
+ highlightTree(jade.parser.parse(source), colors, (from, to, className) => {
+  plain(from);
+  const token = document.createElement('span');
+  token.className = className;
+  token.textContent = source.slice(from, to);
+  fragment.append(token);
+  offset = to;
+ });
+ plain(source.length);
+ element.replaceChildren(fragment);
+}
 function mount(element,{postMessage}){
  let snapshot,projected='',disposed=false,applying=false,inflight=false,conflict=false,sequence=0;
  const pending=[],waiters=[],actions=[],requests=new Map(),editable=new Compartment();
@@ -34,4 +66,4 @@ function mount(element,{postMessage}){
  snapshot=next;if(replace)projected=next.text||'';applying=true;try{const text=normalized(next.text||''),changes=replace&&view.state.doc.toString()!==text?{from:0,to:view.state.doc.length,insert:text}:undefined;const selection=changes?{anchor:Math.min(view.state.selection.main.anchor,text.length),head:Math.min(view.state.selection.main.head,text.length)}:undefined;view.dispatch({...(changes?{changes,selection}:{}),effects:editable.reconfigure([EditorView.editable.of(Boolean(next.available)&&!next.readOnly&&(next.text||'').length<=262144&&!conflict),EditorState.readOnly.of(!next.available||next.readOnly||(next.text||'').length>262144||conflict)])});}finally{applying=false;}send();settled();}
  return {update,fail,acceptRecovered(next){pending.length=0;actions.length=0;inflight=false;conflict=false;snapshot=undefined;update(next);},hasPending:()=>pending.length>0,flush(){if(conflict)return Promise.reject(new Error('Resolve the preserved method draft before changing selection.'));if(!pending.length)return Promise.resolve();return new Promise((resolve,reject)=>waiters.push({resolve,reject}));},focus:()=>view.focus(),complete(id,result){const request=requests.get(id);if(!request)return;requests.delete(id);clearTimeout(request.timer);const options=(result?.items||[]).filter(item=>!item.complex).map(item=>({label:item.label,detail:item.detail,apply:(current,completion,from,to)=>current.dispatch({changes:{from:item.range?toEditorOffset(projected,item.range.start):from,to:item.range?toEditorOffset(projected,item.range.end):to,insert:item.insertText||item.label}}),type:item.kind===1?'method':'variable'}));request.resolve({from:request.offset,options});},diagnostics(items){view.dispatch(setDiagnostics(view.state,(items||[]).map(item=>({from:Math.max(0,Math.min(view.state.doc.length,toEditorOffset(projected,item.start))),to:Math.max(0,Math.min(view.state.doc.length,toEditorOffset(projected,item.end))),message:item.message,severity:['error','warning','info','hint'][item.severity]||'info',source:item.source}))));},dispose(){disposed=true;for(const waiter of waiters.splice(0))waiter.reject(new Error('Editor closed.'));for(const request of requests.values()){clearTimeout(request.timer);request.resolve(null);}requests.clear();view.destroy();}};
 }
-window.jadeMethodEditor={mount};
+window.jadeMethodEditor={mount,highlightSource};

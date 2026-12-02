@@ -377,7 +377,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       if (!entry) return;
       const selected = entry.member;
       if (selected.workingOnly)
-        return { available: true, readOnly: true, owner: selected.owner, member: selected.name, kind: selected.kind,
+        return { available: true, readOnly: true, declarationOnly: true, owner: selected.owner, member: selected.name, kind: selected.kind,
           text: selected.name + ' · ' + selected.detail,
           reason: 'Read-only declaration from Working database. No saved JOX source is available.' };
       const live = selected.inherited ? undefined : liveMember(id);

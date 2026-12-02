@@ -12,3 +12,15 @@ button.primary{background:var(--vscode-button-background);color:var(--vscode-but
   padding: 6px 8px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
   background: var(--vscode-input-background); color: var(--vscode-input-foreground); }
 .inline-copilot pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; }
+
+.jade-source-preview {
+  margin: 0; padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: var(--vscode-editor-font-size, 13px)/1.6 var(--vscode-editor-font-family, monospace);
+  background: var(--vscode-textCodeBlock-background, var(--vscode-sideBar-background));
+  border: 1px solid var(--vscode-panel-border); border-radius: 4px;
+}
+.jade-syntax-keyword { color: var(--vscode-editorInfo-foreground, #569cd6); }
+.jade-syntax-string { color: var(--vscode-debugTokenExpression-string, var(--vscode-symbolIcon-stringForeground)); }
+.jade-syntax-comment { color: var(--vscode-descriptionForeground, var(--vscode-editor-foreground)); }
+.jade-syntax-number { color: var(--vscode-debugTokenExpression-number, var(--vscode-symbolIcon-numberForeground)); }
+.jade-syntax-type { color: var(--vscode-symbolIcon-classForeground, var(--vscode-editor-foreground)); }
