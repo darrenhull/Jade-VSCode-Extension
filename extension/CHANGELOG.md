@@ -1,3 +1,7 @@
+# 0.23.21-alpha.27 - Discover saved Jade tests
+
+- Discover tests in saved JOX test schemas without preparing the source index. Test execution resolves the selected class against the native provider.
+
 # 0.23.21-alpha.26 - Restore Scratch Pad schema selection
 
 - Choose a saved schema directly from a Scratch Pad cell without waiting for source indexing. Manual entry remains available when the project schema list is unavailable.

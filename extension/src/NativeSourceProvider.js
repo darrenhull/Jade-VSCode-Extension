@@ -475,7 +475,9 @@ class NativeSourceProvider {
         continue;
       }
       try {
-        const result = await this.executePrepared(command, selection, { token, output, settings }, snapshot);
+        const resolved = command === 'test' && selection?.savedTestIdentities
+          ? { entityIds: await this.resolveSavedTestIds(selection.savedTestIdentities, token) } : selection;
+        const result = await this.executePrepared(command, resolved, { token, output, settings }, snapshot);
         results.push({ result });
         if (result.cancelled) stopped = { cancelled: true };
         else if (command === 'test' && (result.report?.tests_completed !== true || result.report?.cleanup_complete !== true))
@@ -483,6 +485,24 @@ class NativeSourceProvider {
       } catch (error) { results.push({ error }); stopped = { error, result: error.result }; }
     }
     return results;
+  }
+
+  async resolveSavedTestIds(identities, token) {
+    const { schema, class: type } = identities[0];
+    const remaining = new Map(identities.map(identity => [identity.method, undefined]));
+    let offset = 0;
+    do {
+      const page = await this.query({ kind: 'test', qualifiedName: { schema, type }, offset, limit: 100 }, token);
+      for (const item of page.items) {
+        const identity = item.testIdentity;
+        if (identity?.schema === schema && identity.class === type && remaining.has(identity.method))
+          remaining.set(identity.method, item.id);
+      }
+      offset = page.nextOffset;
+    } while (offset !== null && [...remaining.values()].some(id => !id));
+    const result = [...remaining.values()];
+    if (result.some(id => !id)) throw Error('A selected saved test is no longer runnable. Refresh Tests and try again.');
+    return result;
   }
 
   async executePrepared(command, selection, { token, output, settings }, snapshot) {

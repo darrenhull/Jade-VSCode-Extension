@@ -2,7 +2,7 @@
   "name": "jade-native-runner-cpp-preview",
   "displayName": "Jade Tools",
   "description": "Browse and edit JOX source and run local native Jade tests in Visual Studio Code.",
-  "version": "0.23.21-alpha.26",
+  "version": "0.23.21-alpha.27",
   "publisher": "jade-local-tools",
   "engines": {
     "vscode": "^1.85.0"
@@ -711,6 +711,13 @@
           "maximum": 7200,
           "scope": "resource",
           "description": "Timeout in seconds for initialising or refreshing the saved Git source index. Defaults to ten minutes for large workspaces. Ordinary prepared test and Scratch Pad runs reuse the index."
+        },
+        "jadeNative.testDiscoverySchemas": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Saved JOX schemas to search for tests. Leave empty to use named test schemas when available, or all saved schemas when none follow that naming convention."
         },
         "jadeNative.testTimeoutSeconds": {
           "type": "integer",
