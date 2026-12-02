@@ -162,7 +162,10 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
             return { selection,
               settings: { schema: identity.schema, methods: items.map(item => details.get(item).entity.testIdentity.method),
                 ...(items.length === 1 ? { testIdentity: identity } : {}) } };
-          }), { token, output: text => run.appendOutput(text.replace(/\r?\n/g, '\r\n')) });
+          }), { token, output: text => {
+            run.appendOutput(text.replace(/\r?\n/g, '\r\n'));
+            output.append(text);
+          } });
         } catch (error) { results = batches.map(() => ({ error })); }
         for (let index = 0; index < batches.length; index++) {
           const items = batches[index], entry = results[index];

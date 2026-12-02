@@ -193,7 +193,7 @@ test('Refresh Tests lists saved tests before native preparation, then a run reso
  const h=host((command,request,f)=>{
   if(command==='source.semantic.prepare'){
    const projectRoot=f.vscode.Uri.file(root).toString();
-   return{passed:true,code:0,body:{...f.snapshot,projectRoot,sourceRoots:[projectRoot]}};
+   return{passed:true,code:0,body:{...f.snapshot,projectRoot,sourceRoots:[projectRoot],timings:{decodeMilliseconds:62000},counts:{decodedFiles:40000}}};
   }
   if(command==='source.semantic.query'){
    assert.deepEqual(request.qualifiedName,{schema,type});
@@ -213,4 +213,6 @@ test('Refresh Tests lists saved tests before native preparation, then a run reso
  const result=await h.registered.testing.run({include:items});
  assert.equal(result.passed,true);
  assert.deepEqual(h.requests.filter(call=>call.command==='test').map(call=>call.body.semanticSelection.entityIds),[['native-account-test']]);
+ const progress=h.testRuns.at(-1).filter(event=>event.name==='appendOutput').map(event=>event.args[0]).join('');
+ assert.match(progress,/Checking saved source[\s\S]*JOX decode 62000 ms, 40000 files decoded[\s\S]*Starting native Working checks/);
 });

@@ -462,7 +462,19 @@ class NativeSourceProvider {
     if (token?.isCancellationRequested) return operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } }));
     // One preparation binds saved content for the complete project run. Each
     // native request still executes independently and reports its own outcome.
-    const snapshot = await this.prepare(token);
+    const testOutput = command === 'test' ? output : undefined;
+    const started = performance.now();
+    testOutput?.('[Jade Tests] Checking saved source before starting the first test.\n');
+    const snapshot = await this.prepare(token, testOutput);
+    if (testOutput) {
+      const timing = snapshot.timings || {};
+      const stages = [['Git discovery', timing.discoveryMilliseconds], ['saved source capture', timing.captureMilliseconds],
+        ['JOX decode', timing.decodeMilliseconds], ['source cache', timing.cacheMilliseconds]]
+        .filter(([, ms]) => Number.isFinite(ms)).map(([stage, ms]) => stage + ' ' + Math.round(ms) + ' ms');
+      const decoded = Number.isSafeInteger(snapshot.counts?.decodedFiles) ? ', ' + snapshot.counts.decodedFiles + ' files decoded' : '';
+      testOutput('[Jade Tests] Saved source ready in ' + Math.round(performance.now() - started) + ' ms' +
+        (stages.length ? ' (' + stages.join(', ') + decoded + ')' : '') + '.\n');
+    }
     if (!this.flags.deploymentFromSavedSnapshot || command === 'test' && !this.flags.nativeTests || command === 'workspace.run' && !this.flags.nativeScratch)
       throw Error('This Jade CLI does not yet support executing saved JOX source.');
     const results = [];
@@ -477,6 +489,7 @@ class NativeSourceProvider {
       try {
         const resolved = command === 'test' && selection?.savedTestIdentities
           ? { entityIds: await this.resolveSavedTestIds(selection.savedTestIdentities, token) } : selection;
+        testOutput?.('[Jade Tests] Starting native Working checks and test execution.\n');
         const result = await this.executePrepared(command, resolved, { token, output, settings }, snapshot);
         results.push({ result });
         if (result.cancelled) stopped = { cancelled: true };
