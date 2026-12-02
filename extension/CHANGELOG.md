@@ -1,3 +1,8 @@
+# 0.23.21-alpha.29 - Batch Jade test container runs
+
+- Use the default VS Code Run and Run All controls to run test containers.
+- Reuse one stock Working connection per batch and report each selected test separately.
+
 # 0.23.21-alpha.28 - Run selected Jade tests directly
 
 - Run selected tests against the verified stock Working revision without building the source catalogue.
