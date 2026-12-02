@@ -90,6 +90,17 @@ test("each execution prepares saved changes once then runs again with native ide
   assert.deepEqual(f.requests.at(-1).body.config.methods, ["value"]);
   assert.equal(f.requests.at(-1).body.config.password, "");
 });
+test("stock Working runs a cold selected test without preparing the source catalogue", async () => {
+  const result = { passed: true, code: 0, report: { tests_completed: true, cleanup_complete: true, results: [] } };
+  const f = setup({ flags: { stockWorkingTests: true, nativeTests: false, deploymentFromSavedSnapshot: false },
+    reply: command => command === "test" ? result : undefined });
+  const identities = [{ schema: "ExampleTestSchema", class: "T", method: "check" }];
+  assert.deepEqual(await f.provider.executeBatch("test", [{ selection: { entityIds: ["prior-id"] }, testIdentities: identities }]), [{ result }]);
+  assert.deepEqual(f.requests.map(r => r.command), ["test"]);
+  assert.deepEqual(f.requests[0].body.savedTestIdentities, identities);
+  assert.equal(f.requests[0].body.sourceSnapshot, undefined);
+});
+
 test("parser-only native capabilities never enable execution", async () => {
   const f = setup({ flags: { deploymentFromSavedSnapshot: false, nativeTests: false } });
   await assert.rejects(f.provider.execute("test", { entityIds: ["a"] }), /does not yet support/);
