@@ -22,6 +22,7 @@ function activateScratchConfiguration(){
   if(name==='./language-tools')assert.fail('JOX activation must not register a CLS index');
   if(name==='./config')return require('../../extension/src/config');
   if(name==='./register-jox-workspace')return {registerJoxWorkspace(_v,_c,value){options=value;return {workspace:{executing:false},classView:{bindWorkingInspector(){}}};}};
+  if(name==='./object-explorer')return {registerObjectExplorer:()=>({watchInspectionView:()=>({dispose(){}})})};
   if(name==='./cli-client')return {CliWorkingSession:class{}};
   if(name==='./WorkspaceOperationGuard')return require('../../extension/src/WorkspaceOperationGuard');
   if(name==='./ProjectSkillInstaller')return require('../../extension/src/ProjectSkillInstaller');

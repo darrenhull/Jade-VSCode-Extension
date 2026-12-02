@@ -19,7 +19,7 @@ function activation(inspectionField='workspaceFolderValue',override){
   if(name==='./config'){const loaded={exports:{}};vm.runInNewContext('(function(require,module){'+fs.readFileSync(path.join(root,'extension/src/config.js'),'utf8')+'\n})',{process})((key)=>key==='node:fs'?{...fs,existsSync:()=>true}:require(key),loaded);return loaded.exports;}
   if(name==='./cli-client')return{CliWorkingSession:class{request(command,{operation,cwd,argv}){assert.equal(command,'prepare');assert.equal(operation,'inspect.target');const install=argv.indexOf('--install');return{promise:Promise.resolve({code:0,passed:true,prepared:{config:{sourceFormat:'jox',installPath:install<0?'':argv[install+1],characterSet:'auto',workspaceRoots:[cwd]},configFile:null}})};}}};
   if(['./ProjectSkillInstaller','./WorkspaceOperationGuard','./working-directory','./source-index-scope','./inspection-config'].includes(name))return localRequire(name);
-  if(registrations[name])return{[registrations[name]]:(_v,_c,value)=>{services[name]=value;return{schemaFor(){},resourceFor(){}};}};
+  if(registrations[name])return{[registrations[name]]:(_v,_c,value)=>{services[name]=value;return{schemaFor(){},resourceFor(){},watchInspectionView:()=>({dispose(){}})};}};
   return noop;
  },module);
  module.exports.activate({subscriptions:[],extensionPath:'C:/extension',globalStorageUri:{fsPath:'C:/storage'},workspaceState:{get:()=> 'initial'}});
