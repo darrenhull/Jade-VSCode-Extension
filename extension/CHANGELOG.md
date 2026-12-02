@@ -1,3 +1,7 @@
+# 0.23.21-alpha.30 - Run Scratch Pad on stock Working
+
+- Run Scratch Pad cells against the verified checkout and chosen schema in stock Existing Working without preparing the full JOX catalogue.
+
 # 0.23.21-alpha.29 - Batch Jade test container runs
 
 - Use the default VS Code Run and Run All controls to run test containers.
