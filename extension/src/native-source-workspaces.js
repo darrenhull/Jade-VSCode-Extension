@@ -27,14 +27,17 @@ function createSemanticWorkspaceTransport(workspace, client) {
         }
         const project = projectFor(body.config);
         scope?.validate();
-        const binding = scope?.provider.binding();
         if (!prepared || prepared.project !== project || prepared.schema !== body.config.schema ||
-            prepared.generation !== binding?.generation || prepared.client !== scope?.client || prepared.client.client !== prepared.connection)
+            prepared.client !== scope?.client || prepared.client.client !== prepared.connection ||
+            !prepared.stock && prepared.generation !== scope.provider.binding().generation)
           throw Error('Scratch Pad source selection changed before execution. Retry the operation.');
         const { cwd, ...config } = body.config;
+        const execution = prepared.stock
+          ? { config: prepared.config, stockWorkingScratch: true, expectedWorkingIdentity: prepared.workingIdentity }
+          : { config, sourceSnapshot: prepared.sourceSnapshot, semanticSelection: { entityIds: [prepared.entityId] } };
         activeClient=prepared.client;
-        activeRequest = activeClient.request(command, { ...body, config, cwd: project.folder.uri.fsPath, code: body.sourceText,
-          sourceSnapshot: prepared.sourceSnapshot, semanticSelection: { entityIds: [prepared.entityId] } }, args[0], args[1], prepared.connection);
+        activeRequest = activeClient.request(command, { ...body, ...execution, cwd: project.folder.uri.fsPath, code: body.sourceText },
+          args[0], args[1], prepared.connection);
         return activeRequest;
       }
     },
@@ -52,7 +55,7 @@ function createSemanticWorkspaceTransport(workspace, client) {
       workspace.releaseExecution();
       if(failures.length)throw new AggregateError(failures,'Scratch cleanup failed: '+failures.map(error=>error.message).join('; '));
     },
-    async prepareSource(config, _progress, token) {
+    async prepareSource(config, progress, token) {
       const project = projectFor(config);
       await workspace.saveDirty(project, token);
       await project.provider.sourceOperation;
@@ -64,7 +67,7 @@ function createSemanticWorkspaceTransport(workspace, client) {
       const provider=new NativeSourceProvider({client:owned,config:{...configuration,schema:config.schema},projectRoot:project.folder.uri.fsPath,validateContext:validate});
       scope.provider=provider;
       if(provider.config.workingMode==='existing')for(const key of ['workingDatabaseDirectory','workingSeedDirectory','sourceDatabasePath'])delete provider.config[key];
-      await provider.capability();
+      let capabilities = await provider.capability();
       const location=configuration=>provider.request('working.location',{cwd:project.folder.uri.fsPath,config:configuration,...(['git-first','existing'].includes(configuration.workingMode)?{checkoutOnly:true}:{})},token);
       const reviewed=await location(provider.config);
       if(typeof reviewed.working?.identity!=='string'||!reviewed.working.identity)throw Error('Scratch Pad native Working identity is missing. Retry.');
@@ -74,7 +77,21 @@ function createSemanticWorkspaceTransport(workspace, client) {
       // Bind private generations by directory; direct Working remains bound by native identity.
       provider.config={...provider.config,...(targetMode==='existing'?{}:{workingDatabaseDirectory:target.root}),installPath:target.installPath,
         ...(['git-first','existing'].includes(targetMode)?{workingMode:targetMode}:{})};
-      if(targetMode==='existing')for(const key of ['workingDatabaseDirectory','workingSeedDirectory','sourceDatabasePath'])delete provider.config[key];
+      if (targetMode === 'existing') {
+        for (const key of ['workingDatabaseDirectory','workingSeedDirectory','sourceDatabasePath']) delete provider.config[key];
+        if (configuration.workingMode !== targetMode && reviewed.deploymentProvider === 'stock' && !capabilities.stockWorkingScratch) {
+          // The initial probe did not have the mode resolved from jade.json.
+          provider.probe = undefined;
+          capabilities = await provider.capability();
+        }
+        if (reviewed.deploymentProvider !== 'bundled' && capabilities.stockWorkingScratch === true) {
+          validate();
+          prepared = { stock: true, project, schema: config.schema, workingIdentity: reviewed.working.identity,
+            config: provider.config, client: owned, connection: provider.connection };
+          progress?.('Using the reviewed stock Working target');
+          return;
+        }
+      }
       const snapshot = await provider.prepare(token);
       if (!provider.flags.deploymentFromSavedSnapshot || !provider.flags.nativeScratch)
         throw Error('This Jade CLI does not yet support Scratch Pad execution from saved JOX source.');
