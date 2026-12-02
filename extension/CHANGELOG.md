@@ -1,3 +1,7 @@
+# 0.23.21-alpha.31 - Run All on Jade test containers
+
+- Use the double-triangle button beside Run to execute all tests in the selected Jade test container.
+
 # 0.23.21-alpha.30 - Run Scratch Pad on stock Working
 
 - Run Scratch Pad cells against the verified checkout and chosen schema in stock Existing Working without preparing the full JOX catalogue.
