@@ -180,8 +180,14 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
           }
           const result = lastResult = entry.result;
           report(project, result);
-          if (entry.qualifiedBatch && !qualifiedOutcomes.has(result))
+          if (entry.qualifiedBatch && !qualifiedOutcomes.has(result)) {
             qualifiedOutcomes.set(result, new Map((result.report?.results || []).map(outcome => [testKey(outcome), outcome])));
+            if (result.report?.error) {
+              const message = result.report.error.replace(/\r?\n/g, '\r\n');
+              run.appendOutput(message + '\r\n');
+              output.appendLine(result.report.error);
+            }
+          }
           for (const item of items) {
             const identity = details.get(item).entity.testIdentity;
             const outcome = entry.qualifiedBatch ? qualifiedOutcomes.get(result).get(testKey(identity)) :
