@@ -1,3 +1,8 @@
+# 0.23.21-alpha.33 - Show Jade test results as schemas finish
+
+- Run up to 16,384 selected tests through one installed Jade client after verifying Working.
+- Show confirmed passes, failures, and skips in Testing as each schema finishes. Cancelling preserves those results.
+
 # 0.23.21-alpha.32 - Run Jade tests with installed .NET assemblies
 
 - Run selected tests through the configured Jade runtime so unsigned .NET assemblies resolve from its usual locations.
