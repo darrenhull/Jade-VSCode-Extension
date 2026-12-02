@@ -1,6 +1,7 @@
 'use strict';
 const { registerWorkspaces } = require('./jade-workspaces');
 const {NativeSourceProvider}=require('./NativeSourceProvider');
+const { listSavedJoxSchemas } = require('./selected-jox-class');
 const {isDeepStrictEqual}=require('node:util');
 
 function createSemanticWorkspaceTransport(workspace, client) {
@@ -94,10 +95,9 @@ function registerNativeSourceWorkspaces(vscode, context, workspace, client) {
   const transport = createSemanticWorkspaceTransport(workspace, client);
   return registerWorkspaces(vscode, context, { ...transport,
     configFor: (_document, scope) => ({ ...workspace.project(scope.folder).provider.config, cwd: scope.folder.uri.fsPath }),
-    schemaChoices: async scope => {
-      const project = await workspace.prepare(scope.folder);
-      const page = await project.provider.query({ kind: 'schema', offset: 0, limit: 100 });
-      return page.items.map(item => ({ name: item.name }));
+    schemaChoices: scope => {
+      const project = workspace.project(scope.folder);
+      return listSavedJoxSchemas(scope.folder.uri.fsPath, project.provider.config);
     }
   });
 }

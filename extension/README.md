@@ -9,7 +9,7 @@ Download the VSIX for the release you want. In VS Code open **Extensions**, choo
 | Release | What it contains |
 | --- | --- |
 | [Stable extension 0.23.20](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.20) | Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15), the CLI pinned on the extension's default branch. This is the stable workflow described below. |
-| [GitHub preview 0.23.21-alpha.25](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) | Bundles Jade CLI 0.11.17. Includes the Working-backed Object Explorer, inheritance browsing, and the editor and instance inspection changes in [Preview features](#preview-features). |
+| [GitHub preview 0.23.21-alpha.26](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.26) | Bundles Jade CLI 0.11.17. Includes the Working-backed Object Explorer, inheritance browsing, and the editor and instance inspection changes in [Preview features](#preview-features). |
 
 This repository builds from the CLI recorded in the checked-in distribution manifest. The current preview bundles Jade CLI 0.11.17, restores inline editing and Scratch Pad access, and opens Testing using available test metadata.
 
@@ -55,7 +55,7 @@ Read the stage and cause in **Jade Project Setup** when setup fails. Setup may a
 
 ## Preview features
 
-The [alpha.25 GitHub preview](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) also includes the [alpha.23 Working hierarchy changes](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.23):
+The [alpha.26 GitHub preview](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.26) also includes the [alpha.23 Working hierarchy changes](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.23):
 
 - **Object Explorer** uses the read-only Working connection from Database Objects after an explicit connect. It loads schema and class pages on demand, searches within the selected schema, and opens the saved JOX declaration when present. Expanding a class reads its saved member declarations or shows deployed metadata if the file is missing.
 - **Class Workspace** follows the superclass chain to `RootSchema::Object`. Saved files supply source. Ancestors available only in Working contribute read-only metadata. Saving an ancestor refreshes its source preview while reusing native metadata for the current Working snapshot.

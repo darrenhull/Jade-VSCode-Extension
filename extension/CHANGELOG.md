@@ -1,3 +1,7 @@
+# 0.23.21-alpha.26 - Restore Scratch Pad schema selection
+
+- Choose a saved schema directly from a Scratch Pad cell without waiting for source indexing. Manual entry remains available when the project schema list is unavailable.
+
 # 0.23.21-alpha.25 - Edit saved Jade methods inline
 
 - Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.

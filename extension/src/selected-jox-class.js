@@ -202,6 +202,30 @@ function requireClassIdentity(target) {
     throw Error('Invalid schema-qualified saved JOX class.');
 }
 
+// The schema picker only needs the saved declarations' names. The native
+// provider validates the selected schema against the execution snapshot.
+async function listSavedJoxSchemas(projectRoot, config) {
+  let directory;
+  try {
+    directory = await sourceRoot(projectRoot, config);
+  } catch (error) {
+    if (config.schemaPath !== undefined || config.workspaceRoots?.length > 1 ||
+        !['ENOENT', 'ENOTDIR'].includes(error.cause?.code)) throw error;
+    const [root = projectRoot] = config.workspaceRoots || [];
+    const nested = path.resolve(projectRoot, root, 'sources');
+    directory = await sourceRoot(projectRoot, { ...config, workspaceRoots: [nested] });
+  }
+  const names = [];
+  const files = await fs.opendir(directory);
+  for await (const entry of files) {
+    if (!entry.isFile() || !/\.jox$/i.test(entry.name)) continue;
+    const name = entry.name.slice(0, -4);
+    if (identifier(name)) names.push(name);
+    if (names.length >= 4096) break;
+  }
+  return names.sort((left, right) => left.localeCompare(right));
+}
+
 async function locateSelectedJoxClass(projectRoot, config, target) {
   requireClassIdentity(target);
   try {
@@ -319,4 +343,4 @@ async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
   }
 }
 
-module.exports = { parseClass, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };
+module.exports = { parseClass, listSavedJoxSchemas, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };
