@@ -315,6 +315,12 @@
         "title": "Jade: Refresh Tests"
       },
       {
+        "command": "jadeNative.runAllTestsInContainer",
+        "title": "Run All Tests in Container",
+        "icon": "$(run-all)",
+        "enablement": "!testing.isRunning"
+      },
+      {
         "command": "jadeNative.createSchema",
         "title": "Jade: Create Schema"
       },
@@ -523,6 +529,13 @@
           "when": "(resourceExtname == .jade && resourceScheme != jade-source) && editorLangId == jade-nz",
           "command": "jadeNative.compareWorkspaceRuns",
           "group": "navigation@2"
+        }
+      ],
+      "testing/item/context": [
+        {
+          "command": "jadeNative.runAllTestsInContainer",
+          "when": "controllerId == jadeNative.tests && testId =~ /^[a-z][a-z0-9+.-]*:/i",
+          "group": "inline@11.5"
         }
       ],
       "view/title": [

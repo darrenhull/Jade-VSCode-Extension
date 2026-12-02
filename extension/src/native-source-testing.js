@@ -215,7 +215,12 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     return lastResult;
   }
   controller.createRunProfile('Run Jade tests locally', vscode.TestRunProfileKind.Run, run, true);
-  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', refreshTests));
+  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', refreshTests),
+    vscode.commands.registerCommand('jadeNative.runAllTestsInContainer', item => {
+      const container = item && controller.items.get(item.id);
+      if (!container || !bindings.has(container)) return;
+      return run({ include: [container] });
+    }));
   const runFile = async (uri, methods) => {
     const { project, document } = workspace.record(uri);
     const matching = () => {
