@@ -16,17 +16,19 @@ test('changing workspace folders invalidates the tree without preparing its save
 
 test('Back from a saved Working class focuses the existing Object Explorer without Git source preparation', async t => {
   const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),{pathToFileURL}=require('node:url');
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'0.23.21-alpha.22-saved-class-back-'));
+  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'0.23.21-alpha.22-saved-class-back-')));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  const filename=path.join(root,'schemas','Ledger','types','Widget.jox');
+  const physical=path.join(root,'checkout'), alias=path.join(root,'checkout-alias');
+  const filename=path.join(physical,'schemas','Ledger','types','Widget.jox');
   const text='<Class name="Widget"><JadeMethod name="run"><source>run();</source></JadeMethod></Class>';
   await fs.mkdir(path.dirname(filename),{recursive:true});
   await fs.writeFile(filename,text);
+  await fs.symlink(physical,alias,'junction');
   const f=setup({reply:(command)=>command==='source.semantic.prepare'
     ?{code:130,passed:false,cancelled:true,report:{error:'Git source comparison cancelled'}}:undefined});
   const file=value=>f.vscode.Uri.parse(pathToFileURL(value).href);
-  const folder={uri:file(root),name:'Working'};
-  const document={uri:file(filename),isDirty:false,getText:()=>text};
+  const folder={uri:file(alias),name:'Working'};
+  const document={uri:file(path.join(alias,path.relative(physical,filename))),isDirty:false,getText:()=>text};
   f.vscode.Uri.file=file;
   f.vscode.workspace.workspaceFolders=[folder];
   f.vscode.workspace.getWorkspaceFolder=()=>folder;

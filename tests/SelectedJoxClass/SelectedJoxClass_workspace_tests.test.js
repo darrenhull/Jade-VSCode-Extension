@@ -8,7 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { registerNativeClassWorkspaces } = require('../../extension/src/native-class-workspaces');
 
 test('opens a selected Working class on its raw saved file with members and source navigation', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jade-selected-view-'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jade-selected-view-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const filename = path.join(root, 'schemas', 'Ledger', 'types', 'Widget.jox');
   const text = '<Class name="Widget"><PrimAttribute name="count"/><JadeMethod name="run"><source>run();</source></JadeMethod><Constant name="Example"><source>23</source></Constant></Class>';
