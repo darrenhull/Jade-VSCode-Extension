@@ -1,6 +1,11 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {notebookOutputs,resultText}=require('../../extension/src/jade-workspaces');
+test('Scratch displays original Working apply compiler messages without creating cell positions',()=>{
+ const text=resultText({passed:false,code:6027,report:{executionAttempted:false,error:'Apply failed',
+  compilerErrors:['Compile error 6027 in Example::Fish::draw, method line 4']}});
+ assert.equal(text,'Apply failed\nCompile error 6027 in Example::Fish::draw, method line 4');
+});
 test('failed native setup shows every reported compiler diagnostic and its original source position in both output paths',()=>{
  const result={passed:false,code:6023,report:{compiled:false,error:'Native schema load failed (exit 6023). See native output.',diagnostics:[{source:'C:\\repo\\ExplorerDemoPet.cls',line:11,column:12,compiler_error:6023,message:'Unknown type'},{source:'C:\\repo\\Other.cls',line:27,column:4,code:6026,message:'Unknown property or method'}]}};
  const text=resultText(result);assert.match(text,/Jade 6023: Unknown type/);assert.match(text,/C:\\repo\\ExplorerDemoPet\.cls:11:12/);assert.match(text,/Jade 6026: Unknown property or method/);assert.match(text,/C:\\repo\\Other\.cls:27:4/);

@@ -35,7 +35,8 @@ function fixture(options = {}) {
   const forks=[],nativeRequest=f.client.request;
   f.client.fork=function(){const child={...this,client:{scope:'scratch-'+forks.length},parent:this,request:nativeRequest,async dispose(){this.disposed=true;}};forks.push(child);return child;};
   const workspace = new NativeSourceWorkspace({ vscode: f.vscode, client: f.client, configFor: () => f.config });
-  const runner = new JadeWorkspaceRunner({ ...createSemanticWorkspaceTransport(workspace, f.client), configFor: async () => ({ ...f.config, schema: options.schema||'Example' }) });
+  const runner = new JadeWorkspaceRunner({ ...createSemanticWorkspaceTransport(workspace, f.client),
+    reviewWorkingChanges: options.reviewWorkingChanges, configFor: async () => ({ ...f.config, schema: options.schema||'Example' }) });
   return { ...f, workspace, runner, forks };
 }
 test('existing Scratch runner performs one native prepare and actual execution on each invocation', async () => {
@@ -69,6 +70,27 @@ test('stock Scratch sends the reviewed Working identity and exact cell without o
     assert.equal(f.forks[0].disposed, true);
     assert.equal(f.workspace.executing, false);
   } finally { f.workspace.dispose(); }
+});
+
+test('stock Scratch reapplies the reviewed checkout through the same owned connection before running the captured cell', async t => {
+  const f = fixture({ supported:false, flags:{stockWorkingScratch:true}, reviewWorkingChanges: async proposal => {
+    assert.deepEqual(proposal.paths,['schemas/Example/types/Fish.jox']);return true;
+  }, nativeReply: (command,body) => {
+    if (command !== 'workspace.run') return;
+    if (body.applySavedWorkingChanges) return {passed:true,code:0,report:{executed:true}};
+    return {passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+      canApplyWorkingChanges:true,workingIdentity:'fixture-working',savedCheckoutIdentity:'saved-id',
+      blockingPaths:['schemas/Example/types/Fish.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+  } });
+  t.after(()=>f.workspace.dispose());
+  f.config.workingMode='existing';f.config.databasePath='C:/Working/system';
+  const result=await f.runner.run({document:document()});
+  assert.equal(result.report.executed,true);
+  assert.deepEqual(f.requests.map(request=>request.command),['working.location','workspace.run','workspace.run']);
+  const [, preview, apply]=f.requests;
+  assert.equal(preview.client,apply.client);
+  assert.deepEqual(apply.body,{...preview.body,applySavedWorkingChanges:true,expectedSavedCheckoutIdentity:'saved-id'});
+  assert.equal(f.forks[0].disposed,true);
 });
 
 test('Scratch recognizes stock Working inferred from project configuration', async () => {

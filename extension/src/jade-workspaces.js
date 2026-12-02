@@ -8,7 +8,7 @@ const {ScratchPadMarkdown}=require('./ScratchPadMarkdown');
 const {ScratchPadFailures}=require('./ScratchPadFailures');
 const {ScratchPadProgress}=require('./ScratchPadProgress');
 const {NotebookCopilotSetup}=require('./NotebookCopilotSetup');
-const {diagnosticLocation}=require('./compiler-diagnostic-presentation');
+const {diagnosticLocation,workingCompilerErrorLines}=require('./compiler-diagnostic-presentation');
 const notebookType='jade-workspace';
 
 async function runSequential(cells,execute) {
@@ -34,6 +34,7 @@ function resultText(result) {
       if(location&&diagnostic.line!==undefined){location+=':'+diagnostic.line;if(diagnostic.column!==undefined)location+=':'+diagnostic.column;}
       parts.push((code===undefined?'Jade':('Jade '+code))+': '+(diagnostic.message||'Native Jade compilation failed.')+(location?'\n'+location:''));
     }
+    parts.push(...workingCompilerErrorLines(report));
     if(!report.error&&!report.diagnostics?.length)parts.push('Native execution failed (Jade '+result.code+').');
   }
   return parts.join('\n');
@@ -45,12 +46,12 @@ function notebookOutputs(vscode,result,schema,elapsed) {
   return outputs;
 }
 
-function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,beforeOperation,afterOperation,prepareSource}) {
+function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,beforeOperation,afterOperation,prepareSource,reviewWorkingChanges}) {
   const output=vscode.window.createOutputChannel('Scratch Pad');
   const diagnostics=vscode.languages.createDiagnosticCollection('jade-workspace');
   const changes=new vscode.EventEmitter(),history=new WorkspaceRunHistory(),diagnosticState=new WorkspaceDiagnostics(),failures=new ScratchPadFailures();
   const sourceContext=new WorkspaceContext({workspace:vscode.workspace,pickFolder:()=>vscode.window.showWorkspaceFolderPick({placeHolder:'Choose the project and Jade connection for this Scratch Pad'})});
-  const runner=new JadeWorkspaceRunner({client,configFor:async document=>configFor(document,await sourceContext.resolve(document.uri)),beforeOperation,afterOperation,prepareSource}),plainSchemas=new Map();
+  const runner=new JadeWorkspaceRunner({client,configFor:async document=>configFor(document,await sourceContext.resolve(document.uri)),beforeOperation,afterOperation,prepareSource,reviewWorkingChanges}),plainSchemas=new Map();
   function progressReporter(progress,started){
     let stage;
     return value=>{

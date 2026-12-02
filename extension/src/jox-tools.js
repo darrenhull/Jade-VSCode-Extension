@@ -4,6 +4,7 @@
 function registerJoxTools(vscode, context) {
   const actions = [
     ['Set Up Project', 'jadeNative.setupProject', 'folder-open'],
+    ['Apply Working Changes', 'jadeNative.applyWorkingChanges', 'diff-modified'],
     ['Detect Runtime Settings', 'jadeNative.discover', 'settings-gear'],
     ['Refresh Object Explorer', 'jadeNative.refreshClassView', 'refresh'],
     ['Refresh Tests', 'jadeNative.refreshTests', 'testing-run-icon'],

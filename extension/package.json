@@ -284,6 +284,11 @@
         "title": "Jade: Change Extraction Folder"
       },
       {
+        "command": "jadeNative.applyWorkingChanges",
+        "title": "Jade: Apply Working Changes",
+        "icon": "$(diff-modified)"
+      },
+      {
         "command": "jadeNative.discover",
         "title": "Jade: Detect Runtime Settings",
         "icon": "$(settings-gear)"
