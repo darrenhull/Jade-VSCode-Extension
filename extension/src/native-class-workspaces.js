@@ -98,7 +98,8 @@ async function savedClassSnapshot(row, state, fileUri, loadHierarchy) {
   const offset = state.offset || 0, limit = state.limit || 100;
   const display = ({ member: { text, start, end, sourceStart, sourceEnd, ...member }, origin }) => ({ ...member,
     ...(member.kind === 'constant' && text ? { detail: text.slice(0, 512) } : {}),
-    ...(origin.file ? { file: fileUri(origin.file), editableSource: !member.inherited } : {}) });
+    ...(origin.file ? { file: fileUri(origin.file), editableSource: !member.inherited ||
+      Boolean(member.sourceStyle && ['method', 'typeMethod'].includes(member.kind) && !member.system) } : {}) });
   const items = members.slice(offset, offset + limit).map(display);
   for (const member of items) {
     const label = groupNames[member.kind];
@@ -147,6 +148,7 @@ function savedSourcePosition(vscode, text, offset) {
 
 function registerNativeClassWorkspaces(vscode, context, workspace, options = {}) {
   const model = createNativeClassWorkspaceModel({ workspace }), pending = new Map(), views = new Map();
+  const savedDocumentStates = new WeakMap();
   let workingHierarchy;
   const savedRows = new Map();
   const keyFor = row => JSON.stringify([row.project.provider.binding().projectId, row.entity.id]);
@@ -286,6 +288,12 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     if (sameSource) {
       const position = offset => exactText ? document.positionAt(offset) : savedSourcePosition(vscode, origin.text, offset);
       selection = new vscode.Range(position(member.sourceStart ?? member.start), position(member.sourceEnd ?? member.end));
+    } else if (id && text.length <= 32 * 1024 * 1024) {
+      try {
+        const current = parseClass(text, origin.file, origin, origin.directory).members.find(value => value.id === id);
+        if (current) selection = new vscode.Range(document.positionAt(current.sourceStart ?? current.start),
+          document.positionAt(current.sourceEnd ?? current.end));
+      } catch { /* Keep the already-open dirty source even if its XML is incomplete. */ }
     }
     const sourceUri = document.uri.toString();
     const existing = [vscode.window.activeTextEditor, ...(vscode.window.visibleTextEditors || [])]
@@ -296,7 +304,6 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
   const shell = createClassWorkspaces(vscode, context, {
     load: (row, state) => row.saved ? savedClassSnapshot(row, state, file => vscode.Uri.file(file).toString(), workingHierarchy) : model.load(row, state),
     onOriginal: (row, id) => row.saved ? originalSaved(row, id) : original(row, id),
-    onDeclaringClass: (row, member) => row.saved && originalSaved(row, member.id),
     onSuperclass: (row, target) => row.saved && openWorkingClass(row.project, target),
     onBack: row => options.back?.(row),
     onInstances: row => options.instances?.({ schema: row.entity.qualifiedName?.schema, className: row.entity.name, projectRoot: row.project.folder.uri.fsPath })
@@ -320,31 +327,57 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     if (row.file !== uri || workspace.project(row.project.folder) !== row.project)
       throw Error('The selected saved JOX does not match this Working project.');
     pending.delete(uri);
+    let view, activeSource;
+    const entryFor = id => inheritedDeclarations(row.saved.snapshot, row.saved.visibleAncestors || [])
+      .find(entry => entry.member.id === id);
+    const originIsCurrent = ({ member, origin }) => member.inherited
+      ? row.saved.visibleAncestors?.includes(origin) : row.saved.snapshot === origin;
+    const sourceFor = id => activeSource?.member.id === id && !activeSource.document.isClosed &&
+      originIsCurrent(activeSource) ? activeSource : undefined;
+    const currentSource = () => {
+      const id = view?.state().selectedId;
+      return id ? sourceFor(id) : { document, origin: row.saved.snapshot };
+    };
+    const currentDocument = () => currentSource()?.document;
     const sourceAction = async (command, methods) => {
-      const source = row.saved.snapshot;
+      const source = currentSource()?.origin;
+      if (!source) throw Error('This member has no current saved JOX source.');
       const selected = await workspace.findClass(source.name, source.schema, row.project.provider.root);
       if (!selected) throw Error('The saved JOX class could not be resolved by the native source provider.');
       return vscode.commands.executeCommand(command, selected, methods);
     };
-    let parsedVersion, parsed, activeEdit, recentEdit;
-    function liveMember(id) {
-      if (recentEdit?.version === document.version && recentEdit.member.id === id) return recentEdit.member;
-      if (parsedVersion !== document.version) {
-        parsedVersion = document.version;
-        parsed = undefined;
-        const text = document.getText();
-        const saved = row.saved.snapshot;
-        if (text.length <= 32 * 1024 * 1024) {
-          try { parsed = parseClass(text, saved.file, saved, saved.directory); }
+    function stateFor(source) {
+      const target = source.document;
+      let state = savedDocumentStates.get(target);
+      if (!state) { state = {}; savedDocumentStates.set(target, state); }
+      return state;
+    }
+    function liveMember(source) {
+      const { document: target, origin, member } = source;
+      const state = stateFor(source);
+      if (state.recentEdit?.version === target.version && state.recentEdit.member.id === member.id) return state.recentEdit.member;
+      if (state.version !== target.version || state.origin !== origin) {
+        state.version = target.version;
+        state.origin = origin;
+        state.parsed = undefined;
+        const text = target.getText();
+        if (text.length <= 32 * 1024 * 1024 &&
+            (!member.inherited || target.isDirty || normalizeLineEndings(text) === normalizeLineEndings(origin.text))) {
+          try { state.parsed = parseClass(text, origin.file, origin, origin.directory); }
           catch { /* The Original Source editor may have incomplete XML. */ }
         }
       }
-      return parsed?.members.find(value => value.id === id);
+      return state.parsed?.members.find(value => value.id === member.id);
+    }
+    function editableMember(source) {
+      const live = source && liveMember(source);
+      return live?.sourceStyle && ['method', 'typeMethod'].includes(live.kind) && live.text.length <= 262144 ? live : undefined;
     }
     async function editMember(member, edit, isCurrent) {
-      const live = liveMember(member.id);
-      if (!isCurrent() || document.version !== edit.version || !live?.sourceStyle ||
-          !['method', 'typeMethod'].includes(live.kind) || edit.owner !== live.owner ||
+      const sourceBinding = sourceFor(member.id), target = sourceBinding?.document;
+      const live = editableMember(sourceBinding);
+      if (!isCurrent() || !live || target.uri.toString() !== edit.uri || target.version !== edit.version ||
+          edit.owner !== live.owner ||
           edit.member !== live.name || edit.kind !== live.kind)
         throw Error('The selected member or source changed. Your draft was retained.');
       const { start, end, text } = edit;
@@ -354,62 +387,77 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       const next = live.text.slice(0, start) + text + live.text.slice(end);
       if (next.length > 262144 || /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/u.test(next))
         throw Error('The replacement is too large or contains characters JOX cannot store.');
-      const endings = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+      const endings = target.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
       const source = next.replace(/\r\n|\r|\n/g, endings);
       const replacement = live.sourceStyle === 'cdata' && !source.includes(']]>') ? '<![CDATA[' + source + ']]>' :
         source.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
       const change = new vscode.WorkspaceEdit();
-      change.replace(document.uri, new vscode.Range(document.positionAt(live.sourceStart), document.positionAt(live.sourceEnd)), replacement);
-      if (activeEdit) throw Error('A member edit is still being applied.');
-      const pending = { version: document.version, offset: live.sourceStart, length: live.sourceEnd - live.sourceStart, replacement };
-      activeEdit = pending;
+      change.replace(target.uri, new vscode.Range(target.positionAt(live.sourceStart), target.positionAt(live.sourceEnd)), replacement);
+      const state = stateFor(sourceBinding);
+      if (state.activeEdit) throw Error('A member edit is still being applied.');
+      const pending = { panel, version: target.version, offset: live.sourceStart, length: live.sourceEnd - live.sourceStart, replacement };
+      state.activeEdit = pending;
       try {
         if (!await vscode.workspace.applyEdit(change)) throw Error('VS Code could not apply the member edit.');
-        if (document.version === pending.version + 1)
-          recentEdit = { version: document.version, member: { ...live, text: source,
+        if (target.version === pending.version + 1)
+          state.recentEdit = { version: target.version, member: { ...live, text: source,
             sourceStyle: replacement.startsWith('<![CDATA[') ? 'cdata' : 'escaped', sourceEnd: live.sourceStart + replacement.length } };
-        return memberPreview(member.id);
-      } finally { activeEdit = undefined; }
+        if (currentSource() === sourceBinding) return memberPreview(member.id);
+      } finally { state.activeEdit = undefined; }
     }
-    const memberPreview = id => {
-      const entries = inheritedDeclarations(row.saved.snapshot, row.saved.visibleAncestors || []);
-      const entry = entries.find(value => value.member.id === id);
+    function memberPreview(id) {
+      const source = sourceFor(id);
+      const entry = source || entryFor(id);
       if (!entry) return;
       const selected = entry.member;
       if (selected.workingOnly)
         return { available: true, readOnly: true, declarationOnly: true, owner: selected.owner, member: selected.name, kind: selected.kind,
           text: selected.name + ' · ' + selected.detail,
           reason: 'Read-only declaration from Working database. No saved JOX source is available.' };
-      const live = selected.inherited ? undefined : liveMember(id);
-      const inline = live?.sourceStyle && ['method', 'typeMethod'].includes(live.kind) && live.text.length <= 262144;
-      return { available: true, readOnly: !inline, owner: selected.owner, member: selected.name, kind: selected.kind,
-        text: inline ? live.text : selected.text.slice(0, 65536),
-        lineEnding: document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n',
-        ...(selected.inherited ? {
-          canOpenDeclaring: true,
-          reason: 'Saved inherited source. Open the declaring class to edit it.',
-        } : {
-          canEditWithCopilot: !!inline && typeof options.suggestWithCopilot === 'function',
-          ...(!inline ? { reason: 'Open Original Source to edit this declaration.' } : {}),
-        }),
-        uri: vscode.Uri.file(entry.origin.file).toString(), version: document.version, dirty: document.isDirty };
-    };
+      const editable = editableMember(source), target = source?.document;
+      return { available: true, readOnly: !editable, owner: selected.owner, member: selected.name, kind: selected.kind,
+        text: editable ? editable.text : selected.text.slice(0, 65536),
+        lineEnding: target?.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n',
+        canEditWithCopilot: !!editable && typeof options.suggestWithCopilot === 'function',
+        ...(!editable ? { reason: 'Open Original Source to edit this declaration.' } : {}),
+        uri: target?.uri.toString() || vscode.Uri.file(entry.origin.file).toString(), version: target?.version, dirty: target?.isDirty };
+    }
+    async function openMember(id, isCurrent) {
+      const entry = entryFor(id);
+      if (!entry || !isCurrent()) return;
+      const file = entry.origin.file && vscode.Uri.file(entry.origin.file);
+      let target;
+      if (file && !entry.member.system && !entry.member.workingOnly) {
+        try {
+          target = entry.member.inherited ? await vscode.workspace.openTextDocument(file) : document;
+        } catch (error) {
+          if (!isCurrent() || !originIsCurrent(entry)) return;
+          activeSource = undefined;
+          return { ...memberPreview(id), reason: error.message };
+        }
+      }
+      if (!isCurrent() || !originIsCurrent(entry)) return;
+      activeSource = target && (!entry.member.inherited || target.uri.toString() === file.toString())
+        ? { ...entry, document: target } : undefined;
+      return memberPreview(id);
+    }
     const selectedMember = row.saved.initialMember;
     delete row.saved.initialMember;
-    const view = shell.attach({ document, panel, row, selectedId: selectedMember?.id,
+    view = shell.attach({ document, panel, row, selectedId: selectedMember?.id,
       initialIncludeInherited: selectedMember?.inherited || Boolean(!row.saved.snapshot.members.length &&
         (row.saved.snapshot.superclass || row.saved.loadHierarchy || workingHierarchy)), services: {
-      currentDocument: () => document,
-      openMember: (member, { isCurrent }) => isCurrent() && memberPreview(member.id),
+      currentDocument,
+      openMember: (member, { isCurrent }) => openMember(member.id, isCurrent),
+      canEditMember: member => Boolean(editableMember(sourceFor(member.id))),
       editMember,
       memberPreview: member => memberPreview(member.id),
       suggestWithCopilot: options.suggestWithCopilot,
-      undo: () => vscode.commands.executeCommand('undo', document.uri),
-      redo: () => vscode.commands.executeCommand('redo', document.uri),
-      save: () => document.save(),
+      undo: () => { const target = currentDocument(); if (target) return vscode.commands.executeCommand('undo', target.uri); },
+      redo: () => { const target = currentDocument(); if (target) return vscode.commands.executeCommand('redo', target.uri); },
+      save: target => target?.save() ?? false,
       build: () => sourceAction('jadeNative.compileClass'),
       runTests: () => sourceAction('jadeNative.runLocalTests'),
-      publish: () => vscode.commands.executeCommand('jadeNative.publishClass', document.uri),
+      publish: () => { const target = currentDocument(); if (target) return vscode.commands.executeCommand('jadeNative.publishClass', target.uri); },
     } });
     let revision = 0, disposed = false;
     const reload = async () => {
@@ -425,8 +473,9 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
         await view.refresh();
         if (disposed || current !== revision) return;
         const id = view.state().selectedId;
-        const preview = id && memberPreview(id);
-        if (preview) await view.updateDocument(preview, id);
+        const isCurrent = () => !disposed && current === revision && view.state().selectedId === id;
+        const preview = id && await openMember(id, isCurrent);
+        if (preview && isCurrent()) await view.updateDocument(preview, id);
       } catch (error) {
         if (!disposed && current === revision) {
           row.saved.error = error;
@@ -434,14 +483,16 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
         }
       }
     };
-    views.set(uri, { panel, view, row, reload, currentDocument: () => document });
+    views.set(uri, { panel, view, row, reload, currentDocument });
     const saved = vscode.workspace.onDidSaveTextDocument?.(changed => {
-      if (changed.uri.scheme === 'file' && (changed.uri.toString() === documentUri || row.saved.watchers.has(changed.uri.fsPath)))
+      if (changed.uri.scheme === 'file' && (changed === currentDocument() || changed.uri.toString() === documentUri ||
+          row.saved.watchers.has(changed.uri.fsPath)))
         return changeSaved(row);
     });
     const edited = vscode.workspace.onDidChangeTextDocument?.(({ document: changed, contentChanges }) => {
-      if (changed.uri.toString() !== documentUri || disposed) return;
-      if (activeEdit && changed.version === activeEdit.version + 1 && contentChanges?.length === 1) {
+      if (disposed || currentDocument() !== changed) return;
+      const activeEdit = savedDocumentStates.get(changed)?.activeEdit;
+      if (activeEdit?.panel === panel && changed.version === activeEdit.version + 1 && contentChanges?.length === 1) {
         const [{ rangeOffset, rangeLength, text }] = contentChanges;
         if (rangeOffset === activeEdit.offset && rangeLength === activeEdit.length && text === activeEdit.replacement) return;
       }

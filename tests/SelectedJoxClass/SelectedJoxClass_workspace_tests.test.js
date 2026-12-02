@@ -17,7 +17,9 @@ test('opens a selected Working class on its raw saved file with members and sour
   const file = file => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href });
   const folder = { uri: file(root), name: 'test-project' };
   const project = { folder, provider: { config: {}, root, binding() { assert.fail('Selected Working source prepared the native catalogue'); } } };
-  const doc = (filename, text) => ({ uri: file(filename), text, version: 1, isDirty: false, getText() { return this.text; }, positionAt: offset => offset });
+  const saves = [];
+  const doc = (filename, text) => ({ uri: file(filename), text, version: 1, isDirty: false, getText() { return this.text; }, positionAt: offset => offset,
+    async save() { saves.push(this.uri); await fs.writeFile(this.uri.fsPath, this.text); this.isDirty = false; return true; } });
   const document = doc(filename, text), documents = new Map([[filename, document]]);
   const replies = [], calls = [], watchers = new Map();
   let provider, dispatch, shown, saved;
@@ -27,9 +29,10 @@ test('opens a selected Working class on its raw saved file with members and sour
   const vscode = {
     Uri: { file, joinPath: (uri, ...segments) => file(path.join(uri.fsPath, ...segments)) },
     workspace: { getWorkspaceFolder: () => folder, openTextDocument: async uri => documents.get(uri.fsPath),
-      applyEdit: async ({ range, text }) => {
-        document.text = document.text.slice(0, range.start) + text + document.text.slice(range.end);
-        document.version++; document.isDirty = true; return true;
+      applyEdit: async ({ uri, range, text }) => {
+        const target = documents.get(uri.fsPath);
+        target.text = target.text.slice(0, range.start) + text + target.text.slice(range.end);
+        target.version++; target.isDirty = true; return true;
       },
       onDidSaveTextDocument(fn) { saved=fn; return {dispose() {}}; },
       createFileSystemWatcher({base, pattern}) {
@@ -46,7 +49,7 @@ test('opens a selected Working class on its raw saved file with members and sour
     Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
     Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
     EndOfLine: { CRLF: 2 },
-    WorkspaceEdit: class { replace(_uri, range, text) { Object.assign(this, { range, text }); } },
+    WorkspaceEdit: class { replace(uri, range, text) { Object.assign(this, { uri, range, text }); } },
     CancellationTokenSource: class {
       token = { isCancellationRequested: false };
       cancel() { this.token.isCancellationRequested = true; }
@@ -141,14 +144,52 @@ test('opens a selected Working class on its raw saved file with members and sour
   assert.match(declaration.reason, /Working database/);
   await dispatch({ command: 'copilotPrompt', prompt: 'This source is not editable' });
   assert.equal(copilot.length, 2);
+  await dispatch({ command: 'editorEdit', edit: { ...declaration, uri: file(child).toString(), start: 0, end: 0, text: 'invalid' } });
+  assert.ok(replies.some(reply => reply.command === 'editorRejected' && /read-only/.test(reply.message)));
+  await dispatch({ command: 'editorSave', uri: file(child).toString() });
+  assert.deepEqual(saves, []);
   const inheritedMethod = inherited.groups[1].items[0];
   assert.equal(inheritedMethod.declaringClass, 'Widget');
   assert.equal(inheritedMethod.inherited, true);
   shown = undefined;
+  const open = vscode.workspace.openTextDocument;
+  let started, release;
+  const requested = new Promise(resolve => { started = resolve; });
+  vscode.workspace.openTextDocument = async uri => {
+    if (uri.fsPath === filename) { started(); await new Promise(resolve => { release = resolve; }); }
+    return open(uri);
+  };
+  const late = dispatch({ command: 'select', id: inheritedMethod.id });
+  await requested;
+  await dispatch({ command: 'select', id: databaseMethod.id });
+  release();
+  await late;
+  assert.equal(replies.findLast(reply => reply.command === 'editorSnapshot').snapshot.member, databaseMethod.name);
+  vscode.workspace.openTextDocument = open;
   await dispatch({ command: 'select', id: inheritedMethod.id });
   assert.equal(shown, undefined);
-  await dispatch({ command: 'copilotPrompt', prompt: 'This source is not editable' });
-  assert.equal(copilot.length, 2);
+  const inheritedPreview = replies.findLast(reply => reply.command === 'editorSnapshot').snapshot;
+  assert.equal(inheritedPreview.readOnly, false);
+  assert.equal(inheritedPreview.uri, file(filename).toString());
+  assert.equal(inheritedPreview.canEditWithCopilot, true);
+  await dispatch({ command: 'copilotPrompt', prompt: 'Edit the declaring file' });
+  assert.equal(copilot.length, 3);
+  await dispatch({ command: 'editorEdit', edit: { ...inheritedPreview, uri: file(child).toString(), start: 6, end: 6, text: ' invalid' } });
+  assert.equal(document.getText(), text);
+  await dispatch({ command: 'editorEdit', edit: { ...inheritedPreview, start: 6, end: 6, text: ' // applied to parent' } });
+  assert.match(document.getText(), /applied to parent/);
+  await dispatch({ command: 'copilotApply' });
+  assert.match(replies.at(-1).error, /changed/);
+  await dispatch({ command: 'copilotPrompt', prompt: 'Apply to the same declaring file' });
+  assert.match(copilot.at(-1).text, /applied to parent/);
+  await dispatch({ command: 'copilotApply' });
+  assert.match(document.getText(), /\/\/ Copilot/);
+  assert.match(replies.findLast(reply => reply.command === 'editorSnapshot').snapshot.text, /\/\/ Copilot/);
+  assert.match(replies.findLast(reply => reply.command === 'editorSnapshot').snapshot.text, /\/\/ Copilot/);
+  await dispatch({ command: 'editorSave', uri: inheritedPreview.uri });
+  assert.deepEqual(saves.map(uri => uri.fsPath), [filename]);
+  assert.match(await fs.readFile(filename, 'utf8'), /\/\/ Copilot/);
+  assert.equal(await fs.readFile(child, 'utf8'), shell);
   await dispatch({ command: 'openOriginal' });
   assert.equal(shown.document, document);
   assert.equal(shown.selection.start, text.indexOf('run();'));
@@ -170,7 +211,7 @@ test('opens a selected Working class on its raw saved file with members and sour
     const normalized = doc(filename, mixed.replace(/\r\n|\n/g, eol));
     documents.set(filename, normalized);
     shown = undefined;
-    await dispatch({ command: 'openDeclaring' });
+    await dispatch({ command: 'openOriginal' });
     assert.equal(shown?.document, normalized);
     assert.equal(shown.selection.start.line, 2);
     assert.equal(shown.selection.start.character, '  <JadeMethod name="run"><source>'.length);
@@ -181,13 +222,13 @@ test('opens a selected Working class on its raw saved file with members and sour
   const altered = doc(filename, mixed.replace('run();', 'rún();'));
   documents.set(filename, altered);
   shown = undefined;
-  await dispatch({ command: 'openDeclaring' });
+  await dispatch({ command: 'openOriginal' });
   assert.equal(shown, undefined);
   assert.match(replies.at(-1).message, /decoded the saved JOX differently/);
   altered.isDirty = true;
-  await dispatch({ command: 'openDeclaring' });
+  await dispatch({ command: 'openOriginal' });
   assert.equal(shown.document, altered);
-  assert.equal(shown.selection, undefined);
+  assert.equal(shown.selection.start, altered.text.indexOf('rún();'));
   await dispatch({ command: 'filter', kind: 'property', includeInherited: false });
   const localOnly = replies.findLast(reply => reply.command === 'workspace').snapshot;
   assert.equal(localOnly.total, 0);
@@ -197,6 +238,33 @@ test('opens a selected Working class on its raw saved file with members and sour
   const filtered = replies.findLast(reply => reply.command === 'workspace').snapshot;
   assert.equal(filtered.total, 0);
   assert.equal(filtered.emptyTitle, 'No members match these filters');
+
+  const localChild = documents.get(child);
+  localChild.text = shell.replace('</Class>', '<JadeMethod name="own"><source>own();</source></JadeMethod></Class>');
+  localChild.version++;
+  await fs.writeFile(child, localChild.text);
+  await saved(localChild);
+  await dispatch({ command: 'search', query: '' });
+  await dispatch({ command: 'filter', kind: 'all', includeInherited: true });
+  altered.version = localChild.version;
+  const localMethod = replies.findLast(reply => reply.command === 'workspace').snapshot.groups
+    .flatMap(group => group.items).find(member => member.name === 'own');
+  await dispatch({ command: 'select', id: inheritedMethod.id });
+  const prior = replies.findLast(reply => reply.command === 'editorSnapshot').snapshot;
+  await dispatch({ command: 'copilotPrompt', prompt: 'Prepare a parent suggestion before switching' });
+  await dispatch({ command: 'select', id: localMethod.id });
+  const childPreview = replies.findLast(reply => reply.command === 'editorSnapshot').snapshot;
+  assert.equal(childPreview.version, prior.version);
+  assert.equal(childPreview.uri, file(child).toString());
+  await dispatch({ command: 'copilotApply' });
+  assert.match(replies.at(-1).error, /changed/);
+  await dispatch({ command: 'editorSave', uri: prior.uri });
+  assert.deepEqual(saves.map(uri => uri.fsPath), [filename]);
+  await dispatch({ command: 'editorEdit', edit: { ...childPreview, start: 6, end: 6, text: ' // child source' } });
+  await dispatch({ command: 'editorSave', uri: childPreview.uri });
+  assert.deepEqual(saves.map(uri => uri.fsPath), [filename, child]);
+  assert.match(await fs.readFile(child, 'utf8'), /child source/);
+  assert.doesNotMatch(await fs.readFile(filename, 'utf8'), /child source/);
 
   const aliasTarget = {schema:'ConsumerSchema',name:'CardPaymentConsumerTests'};
   const actual = path.join(root, 'schemas', 'PaymentsSchema', 'types', aliasTarget.name + '.jox');

@@ -127,9 +127,12 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
       if (!record.state.selectedId) return undefined;
       return record.snapshot?.groups?.flatMap(group => group.items).find(member => member.id === record.state.selectedId) || (record.snapshot?.selected?.id === record.state.selectedId ? record.snapshot.selected : undefined);
     }
-    function localEditableMember() {
+    function editableSelectedMember() {
       const member = selectedMember();
-      return member && ["method", "typeMethod", "property", "reference"].includes(member.kind) && !member.system && (!member.file || member.file === document?.uri?.toString()) ? member : undefined;
+      if (!member || !["method", "typeMethod", "property", "reference"].includes(member.kind) || member.system || member.workingOnly) return;
+      const allowed = services.canEditMember ? services.canEditMember(member)
+        : !member.file || member.file === document?.uri?.toString();
+      if (allowed) return member;
     }
     async function select(id, openNative=false) {
       if (record.closed || disposed) return;
@@ -164,7 +167,7 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
         const preview = foreign && adapters.preview ? await adapters.preview(row, id, document) : undefined;
         if (!selectedCurrent()) return;
         const snapshot = foreign
-          ? { available: false, owner: member.owner, member: member.name, text: preview?.text || "", reason: member.system ? "System source is read-only. Edit a resolved local declaration instead." : "This method belongs to another source document and is read-only here. Open Original Source to view or edit that file explicitly.", declaringClass: member.declaringClass || member.owner, canOpenDeclaring: member.inherited === true && !member.system }
+          ? { available: false, owner: member.owner, member: member.name, text: preview?.text || "", reason: member.system ? "System source is read-only. Edit a resolved local declaration instead." : "This method belongs to another source document and is read-only here. Open Original Source to view or edit that file explicitly.", declaringClass: member.declaringClass || member.owner }
           : binding.select(member.owner || member.declaringClass || row.owner, member.name, member.kind);
         const prepared = services.draftRecovery?.prepare && !foreign ? await services.draftRecovery.prepare(snapshot) : snapshot;
         if (!selectedCurrent()) return;
@@ -192,21 +195,21 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
           case "copilotCancel": cancelCopilot(); break;
           case "copilotPrompt": {
             cancelCopilot();
-            const member = localEditableMember(), preview = member && services.memberPreview?.(member);
+            const member = editableSelectedMember(), preview = member && services.memberPreview?.(member);
             const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
             if (!preview?.canEditWithCopilot || !prompt || prompt.length > 4000) {
               await send({ command: "copilotResult", error: "Enter a request for the selected editable member." });
               break;
             }
-            const selection = record.selectionRevision;
+            const selection = record.selectionRevision, source = sourceDocument();
             const cancellation = new vscode.CancellationTokenSource();
             copilot = cancellation;
             const isCurrent = () => !record.closed && !disposed && copilot === cancellation &&
-              record.selectionRevision === selection && sourceDocument()?.version === preview.version;
+              record.selectionRevision === selection && source === sourceDocument() && source?.version === preview.version;
             try {
               const replacement = await services.suggestWithCopilot({ text: preview.text, prompt, token: cancellation.token, isCurrent });
               if (isCurrent() && replacement !== undefined) {
-                suggestion = { member, preview, replacement, selection };
+                suggestion = { member, preview, replacement, selection, source };
                 await send({ command: "copilotResult", text: replacement });
               } else if (copilot === cancellation) {
                 await send({ command: "copilotResult", error: "The source changed. Submit a new request." });
@@ -223,7 +226,8 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
             const accepted = suggestion;
             suggestion = undefined;
             const isCurrent = () => !record.closed && !disposed && accepted &&
-              record.selectionRevision === accepted.selection && sourceDocument()?.version === accepted.preview.version;
+              record.selectionRevision === accepted.selection && accepted.source === sourceDocument() &&
+              accepted.source?.version === accepted.preview.version;
             if (!isCurrent()) {
               await send({ command: "copilotResult", error: "The source changed. Submit a new request." });
               break;
@@ -231,11 +235,12 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
             const { member, preview, replacement } = accepted;
             try {
               const updated = await services.editMember(member, {
-                owner: preview.owner, member: preview.member, kind: preview.kind, version: preview.version,
+                owner: preview.owner, member: preview.member, kind: preview.kind, version: preview.version, uri: preview.uri,
                 start: 0, end: preview.text.length, text: replacement
               }, isCurrent);
               if (updated) await updateDocument(updated, member.id);
-              await send({ command: "copilotApplied" });
+              if (record.selectionRevision === accepted.selection && accepted.source === sourceDocument())
+                await send({ command: "copilotApplied" });
             } catch (error) {
               await send({ command: "copilotResult", error: error?.message || "The suggestion could not be applied." });
             }
@@ -243,12 +248,11 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
           }
           case "openOriginal":
             if (selectedMember()?.workingOnly) throw Error("This Working declaration has no saved JOX source.");
-            if(services.openOriginal&&(!selectedMember()||localEditableMember()))await services.openOriginal(Boolean(localEditableMember()));
+            if(services.openOriginal&&(!selectedMember()||editableSelectedMember()))await services.openOriginal(Boolean(editableSelectedMember()));
             else await adapters.onOriginal?.(row, record.state.selectedId);
             break;
           case "instances": await adapters.onInstances?.(row); break;
           case "superclass": if (record.snapshot?.overview?.superclassIdentity) await adapters.onSuperclass?.(row, record.snapshot.overview.superclassIdentity); break;
-          case "openDeclaring": { const member = selectedMember(); if (member?.inherited && !member.system && !member.workingOnly) await adapters.onDeclaringClass?.(row, member); break; }
           case "pendingEditsReady": {
             const request = typeof value.requestId === "string" ? record.flushes.get(value.requestId) : undefined;
             if (request) { clearTimeout(request.timer); record.flushes.delete(value.requestId); value.ok === true ? request.resolve(true) : request.reject(Error("Resolve the pending method draft before running this source operation.")); }
@@ -258,13 +262,13 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
           case "retry": await load(); break;
           case "editorDraft": if (services.draftRecovery) await services.draftRecovery.save(value.draft); break;
           case "editorEdit": if (services.editMember) {
-            const member = localEditableMember(), selection = record.selectionRevision;
+            const member = editableSelectedMember(), selection = record.selectionRevision;
             const isCurrent = () => !disposed && !record.closed && selection === record.selectionRevision;
             if (!member) throw Error("The selected member is read-only.");
             const updated = await services.editMember(member, value.edit || {}, isCurrent);
             if (updated && isCurrent()) await updateDocument(updated, member.id);
           } else if (binding) {
-            const member = localEditableMember();
+            const member = editableSelectedMember();
             if (!member || record.editorEditable === false || value.edit?.owner !== (member.owner || row.owner) || value.edit?.member !== member.name || value.edit?.kind !== undefined && value.edit.kind !== member.kind) throw Error("This edit no longer belongs to an editable selected local member. Your draft was retained.");
             if (services.draftRecovery && value.draft) await services.draftRecovery.save(value.draft);
             const snapshot = await binding.edit(value.edit); await send({ command: "editorSnapshot", snapshot });
@@ -275,20 +279,30 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
             const answer = await vscode.window.showWarningMessage("Discard the recovered member draft? The source document will not change.", { modal: true }, "Discard draft");
             if (answer === "Discard draft") { const resolved = await services.draftRecovery.discard() || binding?.snapshot(); if (resolved) { record.editorEditable = resolved.available === true && !resolved.readOnly; await send({ command: "editorSnapshot", snapshot: resolved, reset: true }); } await send({ command: "editorDraftRecovery", draft: undefined }); }
           } break;
-          case "restoreDraft": if (services.draftRecovery && localEditableMember()) {
+          case "restoreDraft": if (services.draftRecovery && editableSelectedMember()) {
             const answer = await vscode.window.showWarningMessage("Replace the selected member with its recovered draft? Review the source and draft before restoring. Saving still writes the entire source document.", { modal: true }, "Restore draft");
             if (answer === "Restore draft") { const snapshot = await services.draftRecovery.restore(); record.editorEditable = snapshot.available === true && !snapshot.readOnly; await send({ command: "editorSnapshot", snapshot, reset: true }); await send({ command: "editorDraftRecovery", draft: await services.draftRecovery.get() }); }
           } break;
           case "editorSave": {
-            if(record.saving)break;
+            const source = sourceDocument(), uri = source?.uri?.toString(), selection = record.selectionRevision;
+            const unavailable = !source || typeof value.uri === "string" && value.uri !== uri;
+            if(record.saving || unavailable){
+              const message = record.saving ? "Wait for the current save to finish."
+                : "The selected source changed before saving. Select the member and try again.";
+              await send({command:"saveState",status:"error",dirty:source?.isDirty ?? false,message});
+              break;
+            }
+            const selectedId = record.state.selectedId;
+            const stillSelected = () => selection === record.selectionRevision && selectedId === record.state.selectedId &&
+              uri === (sourceDocument()?.uri?.toString() || uri);
             record.saving=true;
 
-            await send({command:"saveState",status:"saving",dirty:sourceDocument()?.isDirty ?? true});
+            await send({command:"saveState",status:"saving",dirty:source.isDirty ?? true});
             try{
-              if(typeof services.save!=="function"||await services.save()===false)throw Error("The current source file was not saved. Your edits remain in the document.");
-              await send({command:"saveState",status:"saved",dirty:sourceDocument()?.isDirty ?? false});
+              if(typeof services.save!=="function"||await services.save(source)===false)throw Error("The current source file was not saved. Your edits remain in the document.");
+              if(stillSelected())await send({command:"saveState",status:"saved",dirty:source.isDirty ?? false});
             }catch(error){
-              await send({command:"saveState",status:"error",dirty:sourceDocument()?.isDirty ?? true,message:error?.message || String(error)});
+              if(stillSelected())await send({command:"saveState",status:"error",dirty:source.isDirty ?? true,message:error?.message || String(error)});
               await send({command:"notice",message:error?.message || String(error)});
             }finally{record.saving=false;}
             break;
@@ -301,9 +315,9 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
           case "editorActionBlocked": await send({ command: "notice", message: "Resolve the unapplied member draft before building, publishing or running tests." }); break;
           case "editorConflict": await send({ command: "notice", message: "Source changed while an edit was pending. Your member draft is preserved; open original source to resolve it." }); break;
           case "editorNotice": await send({ command: "notice", message: "Member draft is too large for protected editing. Open Original Source to edit this method." }); break;
-          case "editorDefinition": if (localEditableMember() && Number.isSafeInteger(value.offset) && value.offset >= 0 && value.offset <= (binding?.snapshot()?.text?.length || 0)) await services.definition?.(value.offset); break;
+          case "editorDefinition": if (editableSelectedMember() && Number.isSafeInteger(value.offset) && value.offset >= 0 && value.offset <= (binding?.snapshot()?.text?.length || 0)) await services.definition?.(value.offset); break;
           case "editorCompletions": {
-            if (!localEditableMember() || !Number.isSafeInteger(value.id) || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > (binding?.snapshot()?.text?.length || 0) || value.version !== binding?.snapshot()?.version) return;
+            if (!editableSelectedMember() || !Number.isSafeInteger(value.id) || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > (binding?.snapshot()?.text?.length || 0) || value.version !== binding?.snapshot()?.version) return;
             const version = value.version, member = binding.snapshot()?.member;
             const result = await services.completions?.(value.offset, typeof value.trigger === "string" ? value.trigger.slice(0, 1) : undefined);
             if (!record.closed && binding.snapshot()?.version === version && binding.snapshot()?.member === member) await send({ command: "editorCompletions", id: value.id, result: result || { items: [] } });
