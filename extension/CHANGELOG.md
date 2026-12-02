@@ -1,3 +1,9 @@
+# 0.23.21-alpha.34 - Highlight Jade source and open individual test views
+
+- Highlight Jade source in Class Workspace and Test Workspace. Select a test to view its method and result or run it again.
+- Open the shared read-only Working catalogue from the Jade sidebar and reuse its schema choices in Scratch Pad.
+- Renew the native test allowance when each schema completes. Preserve completed results if a later schema stalls.
+
 # 0.23.21-alpha.33 - Show Jade test results as schemas finish
 
 - Run up to 16,384 selected tests through one installed Jade client after verifying Working.
