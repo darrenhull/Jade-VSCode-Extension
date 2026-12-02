@@ -159,7 +159,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
             const selection = entities.some(entity => entity.savedTest)
               ? { savedTestIdentities: entities.map(entity => entity.testIdentity) }
               : { entityIds: entities.map(entity => entity.id) };
-            return { selection,
+            return { selection, testIdentities: entities.map(entity => entity.testIdentity),
               settings: { schema: identity.schema, methods: items.map(item => details.get(item).entity.testIdentity.method),
                 ...(items.length === 1 ? { testIdentity: identity } : {}) } };
           }), { token, output: text => {

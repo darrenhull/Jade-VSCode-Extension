@@ -460,26 +460,31 @@ class NativeSourceProvider {
     if (!['build', 'test', 'workspace.run'].includes(command)) throw Error('Unsupported semantic execution command.');
     if (!Array.isArray(operations) || !operations.length) throw Error('Select native source operations before execution.');
     if (token?.isCancellationRequested) return operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } }));
-    // One preparation binds saved content for the complete project run. Each
-    // native request still executes independently and reports its own outcome.
     const testOutput = command === 'test' ? output : undefined;
-    const started = performance.now();
-    testOutput?.('[Jade Tests] Checking saved source before starting the first test.\n');
-    const snapshot = await this.prepare(token, testOutput);
-    if (testOutput) {
-      const timing = snapshot.timings || {};
-      const stages = [['Git discovery', timing.discoveryMilliseconds], ['saved source capture', timing.captureMilliseconds],
-        ['JOX decode', timing.decodeMilliseconds], ['source cache', timing.cacheMilliseconds]]
-        .filter(([, ms]) => Number.isFinite(ms)).map(([stage, ms]) => stage + ' ' + Math.round(ms) + ' ms');
-      const decoded = Number.isSafeInteger(snapshot.counts?.decodedFiles) ? ', ' + snapshot.counts.decodedFiles + ' files decoded' : '';
-      testOutput('[Jade Tests] Saved source ready in ' + Math.round(performance.now() - started) + ' ms' +
-        (stages.length ? ' (' + stages.join(', ') + decoded + ')' : '') + '.\n');
+    const hasTestIdentities = command === 'test' && operations.every(operation =>
+      operation.testIdentities?.length || operation.selection?.savedTestIdentities?.length);
+    if (hasTestIdentities) testOutput?.('[Jade Tests] Checking the Working test runner.\n');
+    const stockTests = hasTestIdentities && (await this.capability()).stockWorkingTests === true;
+    let snapshot;
+    if (!stockTests) {
+      const started = performance.now();
+      testOutput?.('[Jade Tests] Checking saved source before starting the first test.\n');
+      snapshot = await this.prepare(token, testOutput);
+      if (testOutput) {
+        const timing = snapshot.timings || {};
+        const stages = [['Git discovery', timing.discoveryMilliseconds], ['saved source capture', timing.captureMilliseconds],
+          ['JOX decode', timing.decodeMilliseconds], ['source cache', timing.cacheMilliseconds]]
+          .filter(([, ms]) => Number.isFinite(ms)).map(([stage, ms]) => stage + ' ' + Math.round(ms) + ' ms');
+        const decoded = Number.isSafeInteger(snapshot.counts?.decodedFiles) ? ', ' + snapshot.counts.decodedFiles + ' files decoded' : '';
+        testOutput('[Jade Tests] Saved source ready in ' + Math.round(performance.now() - started) + ' ms' +
+          (stages.length ? ' (' + stages.join(', ') + decoded + ')' : '') + '.\n');
+      }
+      if (!this.flags.deploymentFromSavedSnapshot || command === 'test' && !this.flags.nativeTests || command === 'workspace.run' && !this.flags.nativeScratch)
+        throw Error('This Jade CLI does not yet support executing saved JOX source.');
     }
-    if (!this.flags.deploymentFromSavedSnapshot || command === 'test' && !this.flags.nativeTests || command === 'workspace.run' && !this.flags.nativeScratch)
-      throw Error('This Jade CLI does not yet support executing saved JOX source.');
     const results = [];
     let stopped;
-    for (const { selection, settings = {} } of operations) {
+    for (const { selection, testIdentities, settings = {} } of operations) {
       if (stopped) {
         if (stopped.cancelled) results.push({ result: { passed: false, code: 130, cancelled: true } });
         else results.push({ error: Object.assign(Error('Not executed because the previous native operation did not confirm completion and cleanup. ' + stopped.error.message),
@@ -487,10 +492,20 @@ class NativeSourceProvider {
         continue;
       }
       try {
-        const resolved = command === 'test' && selection?.savedTestIdentities
-          ? { entityIds: await this.resolveSavedTestIds(selection.savedTestIdentities, token) } : selection;
-        testOutput?.('[Jade Tests] Starting native Working checks and test execution.\n');
-        const result = await this.executePrepared(command, resolved, { token, output, settings }, snapshot);
+        let result;
+        if (stockTests) {
+          const connection = this.connection;
+          this.validateContext();
+          this.assertConnection(connection);
+          result = token?.isCancellationRequested ? { passed: false, code: 130, cancelled: true } :
+            await this.requestExecution('test', { cwd: this.root, config: clone(this.config),
+              savedTestIdentities: clone(testIdentities || selection.savedTestIdentities) }, { token, output }, connection);
+        } else {
+          const resolved = command === 'test' && selection?.savedTestIdentities
+            ? { entityIds: await this.resolveSavedTestIds(selection.savedTestIdentities, token) } : selection;
+          testOutput?.('[Jade Tests] Starting native Working checks and test execution.\n');
+          result = await this.executePrepared(command, resolved, { token, output, settings }, snapshot);
+        }
         results.push({ result });
         if (result.cancelled) stopped = { cancelled: true };
         else if (command === 'test' && (result.report?.tests_completed !== true || result.report?.cleanup_complete !== true))
