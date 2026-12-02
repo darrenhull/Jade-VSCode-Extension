@@ -45,6 +45,12 @@
           }
         ],
         "priority": "option"
+      },
+      {
+        "viewType": "jade.testWorkspace",
+        "displayName": "Test Workspace",
+        "selector": [{ "filenamePattern": "*.jade-test" }],
+        "priority": "default"
       }
     ],
     "viewsContainers": {
@@ -321,6 +327,11 @@
         "enablement": "!testing.isRunning"
       },
       {
+        "command": "jadeNative.openTestWorkspace",
+        "title": "Open Test Workspace",
+        "icon": "$(open-preview)"
+      },
+      {
         "command": "jadeNative.createSchema",
         "title": "Jade: Create Schema"
       },
@@ -532,6 +543,11 @@
         }
       ],
       "testing/item/context": [
+        {
+          "command": "jadeNative.openTestWorkspace",
+          "when": "controllerId == jadeNative.tests && testing.testItemHasUri",
+          "group": "inline@12"
+        },
         {
           "command": "jadeNative.runAllTestsInContainer",
           "when": "controllerId == jadeNative.tests && testId =~ /^[a-z][a-z0-9+.-]*:/i",
