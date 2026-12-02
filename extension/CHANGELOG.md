@@ -1,4 +1,4 @@
-# 0.23.21-alpha.25 - Edit saved Jade methods inline
+# 0.23.21 - Edit saved Jade methods inline
 
 - Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.
 - Open Scratch Pad from Jade Tools.
