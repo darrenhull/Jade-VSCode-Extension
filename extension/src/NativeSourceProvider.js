@@ -467,7 +467,7 @@ class NativeSourceProvider {
     const capabilities = hasTestIdentities ? await this.capability() : undefined;
     const stockTests = capabilities?.stockWorkingTests === true;
     if (stockTests && capabilities.stockWorkingTestBatch === true)
-      return this.executeStockTestBatch(operations, { token, output });
+      return this.executeStockTestBatch(operations, capabilities, { token, output });
     let snapshot;
     if (!stockTests) {
       const started = performance.now();
@@ -518,19 +518,41 @@ class NativeSourceProvider {
     return results;
   }
 
-  async executeStockTestBatch(operations, { token, output }) {
+  async executeStockTestBatch(operations, capabilities, { token, output }) {
     const identities = operations.flatMap(({ testIdentities, selection }) => testIdentities || selection.savedTestIdentities);
+    const singleRun = capabilities.stockWorkingTestBatchVersion === 2;
+    const limit = singleRun ? capabilities.stockWorkingTestBatchMaxTests : 4096;
     const results = [];
+    const finish = terminal => {
+      const result = { ...terminal, report: { ...terminal.report, tests_selected: identities.length, results } };
+      return operations.map(() => ({ result, qualifiedBatch: true }));
+    };
+    if (singleRun) {
+      if (!Number.isSafeInteger(limit) || limit < 1)
+        return finish({ passed: false, code: 2, report: { error: 'Jade CLI did not provide a valid stock test batch limit.' } });
+      if (identities.length > limit)
+        return finish({ passed: false, code: 2, report: {
+          error: 'Selected ' + identities.length + ' tests. This Jade CLI supports up to ' + limit + ' tests in one run. Select a smaller test set.'
+        } });
+    }
     const connection = this.connection;
     let terminal = { passed: true, code: 0 };
-    for (let offset = 0; offset < identities.length; offset += 4096) {
+    for (let offset = 0; offset < identities.length; offset += limit) {
       let reply;
       try {
         this.validateContext();
         this.assertConnection(connection);
-        reply = token?.isCancellationRequested ? { passed: false, code: 130, cancelled: true } :
-          await this.requestExecution('test', { cwd: this.root, config: clone(this.config),
-            savedTestIdentities: clone(identities.slice(offset, offset + 4096)) }, { token, output }, connection);
+        if (token?.isCancellationRequested) reply = { passed: false, code: 130, cancelled: true };
+        else {
+          const body = { cwd: this.root, config: clone(this.config),
+            savedTestIdentities: clone(identities.slice(offset, offset + limit)),
+            ...(singleRun ? { stockWorkingTestBatchVersion: 2 } : {}) };
+          // Allow space for the service to add its authenticated broker envelope.
+          if (singleRun && Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, command: 'test', ...body })) >
+              16 * 1024 * 1024 - 1024)
+            throw Error('The selected tests exceed the Jade CLI request size limit. Select a smaller test set.');
+          reply = await this.requestExecution('test', body, { token, output }, connection);
+        }
       } catch (error) {
         reply = error.result || { passed: false, code: 2, report: { error: error.message } };
       }
@@ -541,8 +563,7 @@ class NativeSourceProvider {
         break;
       }
     }
-    const result = { ...terminal, report: { ...terminal.report, tests_selected: identities.length, results } };
-    return operations.map(() => ({ result, qualifiedBatch: true }));
+    return finish(terminal);
   }
 
   async resolveSavedTestIds(identities, token) {

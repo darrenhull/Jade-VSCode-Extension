@@ -69,6 +69,92 @@ test('container Run, the inline Run All action and global Run All each use one q
  }
 });
 
+
+const largeStockIdentities = count => Array.from({length: count}, (_, index) => ({
+ schema: 'Example', class: 'Type' + Math.floor(index / 90), method: 'test' + index
+}));
+function stockTestingHost(identities, flags, execute) {
+ return host((command, request, fixture) => {
+  if (command === 'test' || command === 'cancel') return execute(command, request, fixture);
+  if (command === 'source.semantic.query') {
+   const { offset, limit } = request, end = offset + limit;
+   return { passed: true, code: 0, body: { ...fixture.snapshot, offset, limit, total: identities.length,
+    nextOffset: end < identities.length ? end : null,
+    items: identities.slice(offset, end).map(testIdentity => ({ id: testIdentity.method, name: testIdentity.method,
+     kind: 'method', testIdentity })) } };
+  }
+ }, { stockWorkingTests: true, stockWorkingTestBatch: true, ...flags });
+}
+
+for (const version of [undefined, 2]) test('10,211 stock tests retain every outcome with batch capability ' + version, async () => {
+ const identities = largeStockIdentities(10211);
+ const failed = new Set(['test0', 'test4096', 'test10210']);
+ const skipped = new Set(['test4095', 'test8192']);
+ const flags = version === 2 ? { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 } : {};
+ const h = stockTestingHost(identities, flags, (command, request) => {
+  assert.equal(command, 'test');
+  const rows = request.savedTestIdentities.map(identity => ({ ...identity,
+   status: failed.has(identity.method) ? 'failed' : skipped.has(identity.method) ? 'skipped' : 'passed' }));
+  const passed = !rows.some(row => row.status === 'failed');
+  return { passed, code: passed ? 0 : 1, report: { tests_completed: true, cleanup_complete: true, results: rows } };
+ });
+ await h.registered.testing.discover();
+ const result = await h.registered.testing.run({});
+ const calls = h.requests.filter(row => row.command === 'test');
+ assert.deepEqual(calls.map(call => call.body.savedTestIdentities.length), version === 2 ? [10211] : [4096, 4096, 2019]);
+ for (const { body } of calls) assert.equal(body.stockWorkingTestBatchVersion, version);
+ assert.deepEqual(calls.flatMap(call => call.body.savedTestIdentities), identities);
+ assert.equal(result.report.tests_selected, identities.length);
+ assert.equal(result.report.results.length, identities.length);
+ const statuses = h.testRuns[0].filter(row => ['passed', 'failed', 'skipped', 'errored'].includes(row.name));
+ assert.equal(statuses.length, identities.length);
+ assert.equal(new Set(statuses.map(row => row.args[0].id)).size, identities.length);
+ assert.deepEqual(statuses.filter(row => row.name === 'failed').map(row => row.args[0].label), [...failed]);
+ assert.deepEqual(statuses.filter(row => row.name === 'skipped').map(row => row.args[0].label), [...skipped]);
+ assert.equal(statuses.filter(row => row.name === 'passed').length, 10206);
+ assert.equal(result.code, 1);
+});
+
+test('oversized version 2 selection reports the advertised limit without starting a test', async () => {
+ const h = stockTestingHost(largeStockIdentities(3),
+  { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 2 },
+  () => ({ passed: true, code: 0, report: { tests_completed: true, cleanup_complete: true, results: [] } }));
+ await h.registered.testing.discover();
+ const result = await h.registered.testing.run({});
+ assert.equal(h.requests.filter(row => row.command === 'test').length, 0);
+ assert.match(result.report.error, /selected 3.*supports up to 2/i);
+ assert.equal(h.testRuns[0].filter(row => row.name === 'errored').length, 3);
+});
+
+for (const completed of [0, 1]) test('Stop cancels the sole version 2 request with ' + completed + ' confirmed outcomes', async () => {
+ const stop = cancellation(), identities = largeStockIdentities(10211);
+ let finish;
+ const h = stockTestingHost(identities,
+  { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 },
+  (command, request) => {
+   if (command === 'test') return new Promise(resolve => { finish = () => resolve({ passed: false, code: 130,
+    cancelled: true, report: { tests_completed: false, cleanup_complete: true,
+     results: request.savedTestIdentities.slice(0, completed).map(identity => ({ ...identity, status: 'passed' })) } }); });
+   finish();
+   return { passed: true, code: 0, cancelled: true };
+  });
+ await h.registered.testing.discover();
+ const pending = h.registered.testing.run({}, stop.token);
+ while (!finish) await turn();
+ stop.cancel();
+ const result = await pending;
+ const calls = h.requests.filter(row => row.command === 'test');
+ assert.deepEqual(calls.map(call => call.body.savedTestIdentities.length), [10211]);
+ const cancel = h.requests.find(row => row.command === 'cancel');
+ assert.equal(cancel.body.operationId, calls[0].id);
+ assert.equal(cancel.client, calls[0].client);
+ assert.equal(result.code, 130);
+ assert.equal(h.testRuns[0].filter(row => row.name === 'passed').length, completed);
+ assert.equal(h.testRuns[0].filter(row => row.name === 'skipped').length, identities.length - completed);
+ assert.equal(h.testRuns[0].filter(row => row.name === 'errored').length, 0);
+ assert.equal(stop.listeners.size, 0);
+});
+
 test('a cancelled stock batch keeps completed classes and skips the remaining descendants', async () => {
  const h = host((command, request) => {
   if (command !== 'test') return;
