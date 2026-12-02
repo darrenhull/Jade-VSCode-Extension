@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { loadSelectedJoxClass, listSavedJoxSchemas } = require('../../extension/src/selected-jox-class');
+const { loadSelectedJoxClass, listSavedJoxSchemas, listSavedJoxTests } = require('../../extension/src/selected-jox-class');
 
 const jox = `<Class name="Widget">
   <superclass name="Object"/>
@@ -143,4 +143,18 @@ test('lists schema files from the configured JOX source root without opening cla
   assert.deepEqual(await listSavedJoxSchemas(root, {}), ['Accounts', 'Ledger']);
   assert.deepEqual(await listSavedJoxSchemas(root, { schemaPath: 'sources/schemas' }), ['Accounts', 'Ledger']);
   await assert.rejects(listSavedJoxSchemas(root, { schemaPath: 'missing/schemas' }), /schemaPath folder must exist/);
+});
+
+
+test('discovers tests from testing schemas, including subclasses of custom test bases', async t => {
+  const { root, write } = await fixture(t);
+  const method = '<JadeMethod name="canWithdraw"><unitTestFlags>Test</unitTestFlags><source>canWithdraw();</source></JadeMethod>';
+  await write('BankingTestSchema', '<Class name="Widget"><superclass name="SharedBankingTestCase"/>' +
+    method + '<JadeMethod name="setup"><unitTestFlags>Before</unitTestFlags></JadeMethod></Class>');
+  await fs.writeFile(path.join(root, 'schemas', 'BankingTestSchema.jox'), '<Schema name="BankingTestSchema"/>');
+  await write('Banking', '<Class name="Widget">' + method + '</Class>');
+  await fs.writeFile(path.join(root, 'schemas', 'Banking.jox'), '<Schema name="Banking"/>');
+  const identities = async options => (await listSavedJoxTests(root, {}, options)).map(row => row.testIdentity);
+  assert.deepEqual(await identities(), [{ schema: 'BankingTestSchema', class: 'Widget', method: 'canWithdraw' }]);
+  assert.deepEqual(await identities({ schemas: ['Banking'] }), [{ schema: 'Banking', class: 'Widget', method: 'canWithdraw' }]);
 });

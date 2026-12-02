@@ -155,7 +155,7 @@ function parseClass(text, file, { schema, name }, directory) {
     stack.push(entry);
   };
   parser.ontext = parser.oncdata = value => {
-    if (stack.length === 3 && stack[1].kind && ['source', 'access', 'subAccess'].includes(stack[2].tag))
+    if (stack.length === 3 && stack[1].kind && ['source', 'access', 'subAccess', 'unitTestFlags'].includes(stack[2].tag))
       stack[2].text += value;
   };
   parser.onclosetag = () => {
@@ -169,7 +169,7 @@ function parseClass(text, file, { schema, name }, directory) {
         const raw = text.slice(member.sourceStart, member.sourceEnd);
         member.sourceStyle = entry.complex || text[entry.bodyStart - 2] === '/' ? undefined :
           !raw.includes('<') ? 'escaped' : /^<!\[CDATA\[[\s\S]*?\]\]>$/.test(raw) ? 'cdata' : undefined;
-      } else if (entry.tag === 'access' || entry.tag === 'subAccess') member[entry.tag] = entry.text.trim();
+      } else if (entry.tag === 'access' || entry.tag === 'subAccess' || entry.tag === 'unitTestFlags') member[entry.tag] = entry.text.trim();
     }
     if (stack.length !== 1 || !entry.kind) return;
     if (!entry.name) throw Error('A saved JOX member has no name in ' + schema + '::' + name + '.');
@@ -179,7 +179,7 @@ function parseClass(text, file, { schema, name }, directory) {
     ids.add(id);
     const end = parser.position;
     members.push({ id, name: entry.name, kind, owner: name, schema,
-      access: entry.access, subAccess: entry.subAccess === 'hidden' ? 'subschemaHidden' : entry.subAccess, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
+      unitTestFlags: entry.unitTestFlags, access: entry.access, subAccess: entry.subAccess === 'hidden' ? 'subschemaHidden' : entry.subAccess, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
       start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd, sourceStyle: entry.sourceStyle,
       text: entry.sourceStyle ? entry.text : entry.text || text.slice(entry.start, end) });
   };
@@ -204,7 +204,7 @@ function requireClassIdentity(target) {
 
 // The schema picker only needs the saved declarations' names. The native
 // provider validates the selected schema against the execution snapshot.
-async function listSavedJoxSchemas(projectRoot, config) {
+async function savedSchemaDirectory(projectRoot, config) {
   let directory;
   try {
     directory = await sourceRoot(projectRoot, config);
@@ -215,6 +215,10 @@ async function listSavedJoxSchemas(projectRoot, config) {
     const nested = path.resolve(projectRoot, root, 'sources');
     directory = await sourceRoot(projectRoot, { ...config, workspaceRoots: [nested] });
   }
+  return directory;
+}
+
+async function savedSchemaNames(directory) {
   const names = [];
   const files = await fs.opendir(directory);
   for await (const entry of files) {
@@ -224,6 +228,52 @@ async function listSavedJoxSchemas(projectRoot, config) {
     if (names.length >= 4096) break;
   }
   return names.sort((left, right) => left.localeCompare(right));
+}
+
+async function listSavedJoxSchemas(projectRoot, config) {
+  return savedSchemaNames(await savedSchemaDirectory(projectRoot, config));
+}
+
+async function listSavedJoxTests(projectRoot, config, { schemas = [], cache, token, onWarning = () => {} } = {}) {
+  const directory = await savedSchemaDirectory(projectRoot, config);
+  const names = await savedSchemaNames(directory);
+  const conventional = names.filter(name => /Test(?:ing|s)?(?:Schema)?$/i.test(name));
+  const selected = schemas.length ? schemas : conventional.length ? conventional : names;
+  const results = [];
+  for (const schema of new Set(selected)) {
+    if (token?.isCancellationRequested) break;
+    if (!identifier(schema) || !names.includes(schema)) {
+      onWarning('No saved JOX schema named ' + schema);
+      continue;
+    }
+    const types = path.join(directory, schema, 'types');
+    try {
+      const physical = await fs.realpath(types);
+      if (path.relative(directory, physical) !== path.join(schema, 'types')) continue;
+      for await (const entry of await fs.opendir(physical)) {
+        if (token?.isCancellationRequested) break;
+        if (!entry.isFile() || !entry.name.endsWith('.jox')) continue;
+        const name = entry.name.slice(0, -4);
+        if (!identifier(name)) continue;
+        try {
+          const file = await readSavedFile(directory, [schema, 'types', entry.name], { cache }, input => {
+            if (!input.text.includes('<unitTestFlags')) return { tests: [] };
+            const type = parseClass(input.text, input.file, { schema, name }, directory);
+            return { tests: type.members.filter(member => ['method', 'typeMethod'].includes(member.kind) &&
+              /(?:^|[|,\s])Test(?:$|[|,\s])/u.test(member.unitTestFlags || '')).map(member => ({
+                id: member.id, name: member.name, file: input.file, savedTest: true,
+                qualifiedName: { schema, type: name, member: member.name },
+                testIdentity: { schema, class: name, method: member.name }
+              })) };
+          });
+          if (file) results.push(...file.tests);
+        } catch (error) { onWarning(error.message); }
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') onWarning(error.message);
+    }
+  }
+  return results.sort((left, right) => left.id.localeCompare(right.id));
 }
 
 async function locateSelectedJoxClass(projectRoot, config, target) {
@@ -343,4 +393,4 @@ async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
   }
 }
 
-module.exports = { parseClass, listSavedJoxSchemas, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };
+module.exports = { parseClass, listSavedJoxSchemas, listSavedJoxTests, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };

@@ -179,3 +179,38 @@ test('closing one workspace folder prunes its tests and Run All retains only liv
  }finally{for(const subscription of [...f.context.subscriptions].reverse())subscription.dispose?.();}
  assert.equal(f.changed.listeners.size,0,'Disposed testing retained workspace membership listeners');
 });
+
+
+test('Refresh Tests lists saved tests before native preparation, then a run resolves only its exact class', async t => {
+ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'jade-test-discovery-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const schema='BankingTestSchema', type='AccountTest', method='canOverdraw';
+ const types=path.join(root,'schemas',schema,'types');
+ await fs.mkdir(types,{recursive:true});
+ await fs.writeFile(path.join(root,'schemas',schema+'.jox'),'<Schema name="'+schema+'"/>');
+ await fs.writeFile(path.join(types,type+'.jox'),'<Class name="'+type+'"><superclass name="SharedAccountTest"/><JadeMethod name="'+method+'"><unitTestFlags>Test</unitTestFlags></JadeMethod></Class>');
+ const h=host((command,request,f)=>{
+  if(command==='source.semantic.prepare'){
+   const projectRoot=f.vscode.Uri.file(root).toString();
+   return{passed:true,code:0,body:{...f.snapshot,projectRoot,sourceRoots:[projectRoot]}};
+  }
+  if(command==='source.semantic.query'){
+   assert.deepEqual(request.qualifiedName,{schema,type});
+   return{passed:true,code:0,body:{...f.snapshot,items:[{id:'native-account-test',testIdentity:{schema,class:type,method},qualifiedName:{schema,type,member:method}}],total:1,offset:0,limit:100,nextOffset:null}};
+  }
+  if(command==='test')return{passed:true,code:0,report:{tests_completed:true,cleanup_complete:true,results:[{method,status:'passed'}]}};
+ });
+ h.folder.uri=h.vscode.Uri.file(root);
+ h.config.workspaceRoots=[root];
+ const controller=h.registered.testing.controller;
+ await controller.resolveHandler();
+ await h.commands.get('jadeNative.refreshTests')();
+ assert.deepEqual(h.requests,[]);
+ const items=[];
+ controller.items.get(h.folder.uri.toString()).children.forEach(item=>items.push(item));
+ assert.deepEqual(items.map(item=>item.label),[schema+'::'+type+'::'+method]);
+ const result=await h.registered.testing.run({include:items});
+ assert.equal(result.passed,true);
+ assert.deepEqual(h.requests.filter(call=>call.command==='test').map(call=>call.body.semanticSelection.entityIds),[['native-account-test']]);
+});

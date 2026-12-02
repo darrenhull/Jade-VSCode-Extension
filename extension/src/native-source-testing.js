@@ -1,10 +1,11 @@
 'use strict';
 const path=require('node:path');
+const { createSavedClassCache, listSavedJoxTests } = require('./selected-jox-class');
 const {diagnosticLines,diagnosticLocation}=require('./compiler-diagnostic-presentation');
 function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnostic = () => {} } = {}) {
   if (!vscode.tests) return {};
   const controller = vscode.tests.createTestController('jadeNative.tests', 'Jade Local Tests');
-  const details = new WeakMap(), cold = new WeakMap(), bindings = new WeakMap();
+  const details = new WeakMap(), cold = new WeakMap(), bindings = new WeakMap(), caches = new WeakMap();
   const output = vscode.window.createOutputChannel('Jade Tests');
   context.subscriptions.push(controller, output);
   const openFolderIds = () => new Set(workspace.folders().map(folder => folder.uri.toString()));
@@ -34,6 +35,29 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
       const root = controller.createTestItem(folder.uri.toString(), folder.name);
       roots.push(root);
       bindings.set(root, {project,snapshot});
+      const schemas = vscode.workspace.getConfiguration?.('jadeNative', folder.uri)?.get('testDiscoverySchemas', []) || [];
+      const add = entity => {
+        if (!entity.testIdentity?.schema || !entity.testIdentity.class || !entity.testIdentity.method)
+          throw Error('The source provider returned an incomplete test identity.');
+        if (schemas.length && !schemas.includes(entity.testIdentity.schema)) return;
+        const item = controller.createTestItem(JSON.stringify([folder.uri.toString(), entity.testIdentity.schema, entity.testIdentity.class, entity.testIdentity.method]), entity.qualifiedName
+          ? [entity.qualifiedName.schema, entity.qualifiedName.type, entity.qualifiedName.member].filter(Boolean).join('::') : entity.name,
+          entity.file ? vscode.Uri.file(entity.file) : undefined);
+        details.set(item, { project, entity });
+        root.children.add(item);
+      };
+      if (!prepare && (!snapshot || project.semanticPreparation)) {
+        let cache = caches.get(project);
+        if (!cache) { cache = createSavedClassCache(); caches.set(project, cache); }
+        try {
+          const saved = await listSavedJoxTests(folder.uri.fsPath, project.provider.config, {
+            schemas, cache, token, onWarning: message => output.appendLine(message)
+          });
+          for (const test of saved) add(test);
+          if (!saved.length) root.description = 'No saved tests found';
+          continue;
+        } catch (error) { output.appendLine('Could not list saved tests: ' + error.message); }
+      }
       if (!snapshot || project.semanticPreparation) {
         root.description = 'Run to discover saved tests';
         cold.set(root, project);
@@ -42,14 +66,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
       let offset = 0;
       do {
         const page = await project.provider.query({ kind: 'test', offset, limit: 100 });
-        for (const entity of page.items) {
-          if (!entity.testIdentity?.schema || !entity.testIdentity.class || !entity.testIdentity.method)
-            throw Error('The native source provider returned an incomplete test identity.');
-          const item = controller.createTestItem(JSON.stringify([folder.uri.toString(), entity.id]), entity.qualifiedName
-            ? [entity.qualifiedName.schema, entity.qualifiedName.type, entity.qualifiedName.member].filter(Boolean).join('::') : entity.name);
-          details.set(item, { project, entity });
-          root.children.add(item);
-        }
+        for (const entity of page.items) add(entity);
         offset = page.nextOffset;
       } while (offset !== null);
     }
@@ -66,13 +83,13 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     refreshing = operation.catch(() => {});
     return operation;
   };
-  const refreshCached = () => discover({ prepare: false });
+  const refreshTests = () => discover({ prepare: false });
   controller.resolveHandler = item => {
     if (!item) return discover({ prepare: false, reload: false });
     const project = bindings.get(item)?.project;
     if (project) return discover({ project, prepare: false, reload: false });
   };
-  controller.refreshHandler = refreshCached;
+  controller.refreshHandler = refreshTests;
   const leaves = request => {
     const selected = new Map(), excluded = new Set((request.exclude || []).map(item => item.id));
     const open = openFolderIds();
@@ -138,7 +155,11 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
         try {
           results = await workspace.executeBatch(project, 'test', batches.map(items => {
             const identity = details.get(items[0]).entity.testIdentity;
-            return { selection: { entityIds: items.map(item => details.get(item).entity.id) },
+            const entities = items.map(item => details.get(item).entity);
+            const selection = entities.some(entity => entity.savedTest)
+              ? { savedTestIdentities: entities.map(entity => entity.testIdentity) }
+              : { entityIds: entities.map(entity => entity.id) };
+            return { selection,
               settings: { schema: identity.schema, methods: items.map(item => details.get(item).entity.testIdentity.method),
                 ...(items.length === 1 ? { testIdentity: identity } : {}) } };
           }), { token, output: text => run.appendOutput(text.replace(/\r?\n/g, '\r\n')) });
@@ -181,7 +202,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     return lastResult;
   }
   controller.createRunProfile('Run Jade tests locally', vscode.TestRunProfileKind.Run, run, true);
-  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', refreshCached));
+  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', refreshTests));
   const runFile = async (uri, methods) => {
     const { project, document } = workspace.record(uri);
     const matching = () => {

@@ -64,6 +64,24 @@ exports.run = async (_context, api) => {
       screenshots.push(await browser.screenshot(path.join(captures, 'scratch-pad-schema.png')));
       await browser.keyInWindow('Enter', 13);
       await until(() => notebook.metadata.schema === 'Ledger', 'selected schema persisted on the Scratch Pad');
+      const testing = path.join(folder.uri.fsPath, 'schemas', 'LedgerTestSchema');
+      fs.mkdirSync(path.join(testing, 'types'), { recursive: true });
+      fs.writeFileSync(testing + '.jox', '<Schema name="LedgerTestSchema"/>');
+      fs.writeFileSync(path.join(testing, 'types', 'BalanceCases.jox'),
+        '<Class name="BalanceCases"><superclass name="SharedLedgerTest"/><JadeMethod name="testOverdraw"><unitTestFlags>Test</unitTestFlags></JadeMethod></Class>');
+      await vscode.commands.executeCommand('workbench.view.testing.focus');
+      await vscode.commands.executeCommand('jadeNative.refreshTests');
+      await until(() => browser.windowEvaluate(`
+        [...document.querySelectorAll('.pane-header')].some(item => /Testing|Test Explorer/.test(item.textContent))
+      `), 'Testing view');
+      const discovered = api.testing.controller.items.get(folder.uri.toString());
+      assert.equal(discovered?.children.size, 1);
+      await until(() => browser.windowEvaluate(`
+        [...document.querySelectorAll('.monaco-list-row')].some(item => item.textContent.includes('BalanceCases')) ||
+        (document.querySelector('.sidebar .monaco-tl-twistie.collapsed')?.click(), false)
+      `), 'saved test listed without preparing a semantic source snapshot');
+      assert.equal(project.provider.snapshot, undefined);
+      screenshots.push(await browser.screenshot(path.join(captures, 'saved-test-discovery.png')));
     });
     fs.writeFileSync(process.env.JADE_HEADLESS_HOST_REPORT, JSON.stringify({ passed: true, screenshots, copilot: 'fixture model' }));
   } finally { ClassWorkspaceCopilot.prototype.suggest = originalSuggest; }
