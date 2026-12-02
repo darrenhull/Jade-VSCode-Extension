@@ -442,8 +442,30 @@ class NativeSourceWorkspace {
   }
 
   async executeBatch(project, command, operations, options) {
-    return this.withExecution(project, options, () => project.provider.executeBatch(command, operations, options),
+    return this.withExecution(project, options, () => project.provider.executeBatch(command, operations, this.workingReview(project, options)),
       () => operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } })));
+  }
+
+  async applyWorkingChanges(project, options) {
+    return this.withExecution(project, { ...options, requireSavedEditors: true },
+      () => project.provider.applyWorkingChanges(this.workingReview(project, options)));
+  }
+
+  workingReview(project, options) {
+    if (!options?.reviewWorkingChanges) return options;
+    return { ...options, reviewWorkingChanges: async proposal => {
+      if (!await options.reviewWorkingChanges(proposal)) return false;
+      if (!options.token?.isCancellationRequested) this.assertWorkingApplySourcesClean(project);
+      return true;
+    } };
+  }
+
+  assertWorkingApplySourcesClean(project) {
+    this.assertCleanRawJox(project);
+    for (const document of this.vscode.workspace.textDocuments || []) {
+      if (document.uri.scheme === 'jade-source' && document.isDirty && project.files.documents.has(document.uri.toString()))
+        throw Error('Save the source document and rerun before applying reviewed Working changes.');
+    }
   }
 
   releaseExecution() {
@@ -463,7 +485,8 @@ class NativeSourceWorkspace {
       await this.beforeOperation?.();
       if (cancelled()) return cancellation();
       this.project(project.folder);
-      await this.saveDirty(project, options?.token);
+      if (options?.requireSavedEditors) this.assertWorkingApplySourcesClean(project);
+      else await this.saveDirty(project, options?.token);
       return await operation();
     } finally {
       this.releaseExecution();

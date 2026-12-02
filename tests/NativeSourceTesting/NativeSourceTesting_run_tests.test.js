@@ -86,6 +86,82 @@ function stockTestingHost(identities, flags, execute) {
  }, { stockWorkingTests: true, stockWorkingTestBatch: true, ...flags });
 }
 
+test('Testing reviews the saved paths and retries only its original selection after approval', async () => {
+ const identities = largeStockIdentities(2);
+ const stale = { passed: false, code: 2, report: { reason: 'savedCheckoutNotApplied', executionAttempted: false,
+  canApplyWorkingChanges: true, workingIdentity: 'working-id', savedCheckoutIdentity: 'saved-id',
+  blockingPaths: ['schemas/Example/types/Type0.jox'], blockingPathCount: 1, omittedBlockingPathCount: 0 } };
+ const h = stockTestingHost(identities, { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 }, (command, request) => {
+  assert.equal(command, 'test');
+  if (!request.applySavedWorkingChanges) return stale;
+  assert.equal(request.expectedWorkingIdentity, 'working-id');
+  assert.equal(request.expectedSavedCheckoutIdentity, 'saved-id');
+  return { passed: true, code: 0, report: { tests_completed: true, cleanup_complete: true,
+   results: request.savedTestIdentities.map(identity => ({ ...identity, status: 'passed' })) } };
+ });
+ const prompts = [];
+ h.vscode.window.showWarningMessage = async (...args) => { prompts.push(args); return args.at(-1); };
+ await h.registered.testing.discover();
+ const start = h.requests.length;
+ const result = await h.registered.testing.run({});
+ const requests = h.requests.slice(start).filter(request => request.command === 'test');
+ assert.equal(result.passed, true);
+ assert.equal(prompts.length, 1);
+ assert.equal(prompts[0].at(-1), 'Apply Working Changes & Run');
+ assert.match(prompts[0][1].detail, /schemas\/Example\/types\/Type0\.jox/);
+ assert.equal(requests.length, 2);
+ assert.deepEqual(requests[1].body.savedTestIdentities, requests[0].body.savedTestIdentities);
+ assert.equal(requests[0].client, requests[1].client);
+ assert.ok(!h.requests.slice(start).some(request => ['working.initialize', 'source.semantic.prepare'].includes(request.command)));
+ assert.equal(h.testRuns[0].filter(row => row.name === 'passed').length, identities.length);
+});
+
+test('standalone Apply Working Changes reviews once and uses the same delta command without tests or Scratch', async () => {
+ const h=host((command, request)=>{
+  if(command!=='working.applySavedChanges')return;
+  if(!request.applySavedWorkingChanges)return {passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+   canApplyWorkingChanges:true,workingIdentity:'working-id',savedCheckoutIdentity:'saved-id',
+   blockingPaths:['schemas/Example/types/Type0.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+  return {passed:true,code:0,report:{appliedWorkingChanges:true,workingCommit:'prepared-commit',executionAttempted:false}};
+ }, {stockWorkingApplySavedChanges:true});
+ const messages=[];
+ h.vscode.window.showWarningMessage=async (_title,_options,action)=>{assert.equal(action,'Apply Working Changes');return undefined;};
+ h.vscode.window.showInformationMessage=async message=>{messages.push(message);};
+ assert.equal((await h.commands.get('jadeNative.applyWorkingChanges')()).passed,false);
+ assert.deepEqual(h.requests.map(request=>request.command),['working.applySavedChanges']);
+ assert.equal(h.requests[0].body.applySavedWorkingChanges,undefined);
+ h.requests.length=0;
+ h.vscode.window.showWarningMessage=async (_title,_options,action)=>action;
+ const result=await h.commands.get('jadeNative.applyWorkingChanges')();
+ assert.equal(result.report.appliedWorkingChanges,true);
+ assert.deepEqual(messages,['Applied saved Jade changes to Working.']);
+ assert.deepEqual(h.requests.map(request=>request.command),['working.applySavedChanges','working.applySavedChanges']);
+ const [preview, apply]=h.requests;
+ assert.equal(preview.client,apply.client);
+ assert.deepEqual(apply.body,{...preview.body,applySavedWorkingChanges:true,expectedWorkingIdentity:'working-id',expectedSavedCheckoutIdentity:'saved-id'});
+ assert.equal(h.registered.workspace.executing,false);
+});
+
+test('Testing never retries a failed apply and exposes native compiler text without fabricated Problems', async () => {
+ const compiler = 'Compile error 6027 in Example::Type0::test0, method line 3';
+ const h = stockTestingHost(largeStockIdentities(2), { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 }, (command, request) => {
+  assert.equal(command, 'test');
+  if (request.applySavedWorkingChanges) return { passed:false, code:6027, report:{ executionAttempted:false,
+   error:'Working apply failed', compilerErrors:[compiler] } };
+  return { passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+   canApplyWorkingChanges:true,workingIdentity:'working-id',savedCheckoutIdentity:'saved-id',
+   blockingPaths:['schemas/Example/types/Type0.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+ });
+ h.vscode.window.showWarningMessage=async (_title,_options,action)=>action;
+ await h.registered.testing.discover();
+ const result=await h.registered.testing.run({});
+ assert.equal(result.report.executionAttempted,false);
+ assert.equal(h.requests.filter(row=>row.command==='test').length,2);
+ assert.equal(h.testRuns[0].filter(row=>row.name==='passed').length,0);
+ assert.ok(h.testRuns[0].some(row=>row.name==='appendOutput'&&row.args[0].includes(compiler)));
+ assert.equal(h.problems.size,0);
+});
+
 for (const version of [undefined, 2]) test('10,211 stock tests retain every outcome with batch capability ' + version, async () => {
  const identities = largeStockIdentities(10211);
  const failed = new Set(['test0', 'test4096', 'test10210']);

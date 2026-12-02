@@ -12,6 +12,7 @@ button.primary{background:var(--vscode-button-background);color:var(--vscode-but
   padding: 6px 8px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
   background: var(--vscode-input-background); color: var(--vscode-input-foreground); }
 .inline-copilot pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; }
+#copilot-edit svg { width: 1em; height: 1em; vertical-align: -0.125em; margin-inline-end: 0.35em; }
 
 .jade-source-preview {
   margin: 0; padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere;

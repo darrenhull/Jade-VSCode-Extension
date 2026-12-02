@@ -66,6 +66,7 @@ test("HTML provides nonce CSP and an external editor mount without interpolated 
   const html=workspaceHtml({nonce:"safe",cspSource:"vscode-resource:",scriptUri:"script.js",styleUri:"style.css"});
   assert.match(html,/default-src 'none'/); assert.match(html,/script-src 'nonce-safe'/);
   assert.match(html,/id="method-editor"/); assert.match(html,/Back to Classes/); assert.doesNotMatch(html,/<textarea/);
+  assert.match(html, /id="copilot-edit" hidden><svg aria-hidden="true"[^>]*>.*<\/svg>Edit with Copilot<\/button>/);
 });
 test("a temporarily unparseable dirty method retains its selected canvas metadata", async()=>{
   const h=host();let missing=false;const document={isDirty:true,uri:{toString:()=>row.file}};

@@ -11,4 +11,8 @@ function diagnosticLines(entry){
  else if(entry.diagnostic_context_unavailable)lines.push('Source context is unavailable; no source location was reported.');
  return lines;
 }
-module.exports={diagnosticLocation,diagnosticLines};
+function workingCompilerErrorLines(report){
+ const errors=Array.isArray(report?.compilerErrors)?report.compilerErrors.filter(value=>typeof value==='string'&&value):[];
+ return [...errors.filter(value=>value!==report.error),...(report?.compilerErrorsTruncated===true?['Additional Working compiler errors were omitted by the Jade CLI.']:[])];
+}
+module.exports={diagnosticLocation,diagnosticLines,workingCompilerErrorLines};

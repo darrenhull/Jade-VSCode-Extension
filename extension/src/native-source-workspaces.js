@@ -3,6 +3,7 @@ const { registerWorkspaces } = require('./jade-workspaces');
 const {NativeSourceProvider}=require('./NativeSourceProvider');
 const { listSavedJoxSchemas } = require('./selected-jox-class');
 const {isDeepStrictEqual}=require('node:util');
+const {confirmWorkingChanges}=require('./working-changes-review');
 
 function createSemanticWorkspaceTransport(workspace, client) {
   let prepared, activeRequest, activeClient, scope;
@@ -31,6 +32,11 @@ function createSemanticWorkspaceTransport(workspace, client) {
             prepared.client !== scope?.client || prepared.client.client !== prepared.connection ||
             !prepared.stock && prepared.generation !== scope.provider.binding().generation)
           throw Error('Scratch Pad source selection changed before execution. Retry the operation.');
+        if (body.applySavedWorkingChanges) {
+          if (!prepared.stock || prepared.workingIdentity !== body.expectedWorkingIdentity)
+            throw Error('The reviewed Scratch Pad Working target changed. Run the Scratch Pad again.');
+          workspace.assertWorkingApplySourcesClean(project);
+        }
         const { cwd, ...config } = body.config;
         const execution = prepared.stock
           ? { config: prepared.config, stockWorkingScratch: true, expectedWorkingIdentity: prepared.workingIdentity }
@@ -121,6 +127,7 @@ async function listScratchSchemas(folder, config, workingSchemaChoices) {
 function registerNativeSourceWorkspaces(vscode, context, workspace, client, workingSchemaChoices) {
   const transport = createSemanticWorkspaceTransport(workspace, client);
   return registerWorkspaces(vscode, context, { ...transport,
+    reviewWorkingChanges: proposal => confirmWorkingChanges(vscode, proposal),
     configFor: (_document, scope) => ({ ...workspace.project(scope.folder).provider.config, cwd: scope.folder.uri.fsPath }),
     schemaChoices: scope => {
       const project = workspace.project(scope.folder);

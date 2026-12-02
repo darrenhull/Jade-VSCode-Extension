@@ -3,6 +3,12 @@ Vendored button/textfield CSS in media/elements-lite.css.
 Full copyright and license: media/ELEMENTS-LITE-LICENSE.txt.
 Project: https://github.com/vscode-elements/elements-lite
 
+Visual Studio Code Codicons sparkle icon, Microsoft Corporation
+Source: https://github.com/microsoft/vscode-codicons
+Licensed under Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/
+Embedded in the Class Workspace with theme-controlled color.
+
 MIT License 
 
 Copyright (c) 2013-2025 Niels Lohmann

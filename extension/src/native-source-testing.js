@@ -1,7 +1,8 @@
 'use strict';
 const path=require('node:path');
 const { createSavedClassCache, listSavedJoxTests } = require('./selected-jox-class');
-const {diagnosticLines,diagnosticLocation}=require('./compiler-diagnostic-presentation');
+const {diagnosticLines,diagnosticLocation,workingCompilerErrorLines}=require('./compiler-diagnostic-presentation');
+const { confirmWorkingChanges } = require('./working-changes-review');
 function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnostic = () => {} } = {}) {
   if (!vscode.tests) return {};
   const controller = vscode.tests.createTestController('jadeNative.tests', 'Jade Local Tests');
@@ -145,6 +146,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
         if(!entry||typeof entry!=='object')continue;
         for(const line of diagnosticLines(entry)){run.appendOutput(line+'\r\n');output.appendLine(line);}
       }
+      for(const line of workingCompilerErrorLines(result.report)){run.appendOutput(line.replace(/\r?\n/g,'\r\n')+'\r\n');output.appendLine(line);}
     };
     const publishOutcome = (project, item, outcome) => {
       if (completed.has(item)) return;
@@ -221,6 +223,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
                 ...(items.length === 1 ? { testIdentity: identity } : {}) } };
           }), {
             token,
+            reviewWorkingChanges: proposal => confirmWorkingChanges(vscode, proposal),
             output: text => {
               run.appendOutput(text.replace(/\r?\n/g, '\r\n'));
               output.append(text);
