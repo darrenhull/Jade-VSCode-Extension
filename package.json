@@ -1,6 +1,6 @@
 {
   "name": "jade-vscode-extension-workspace",
-  "version": "0.23.21-alpha.31",
+  "version": "0.23.21-alpha.32",
   "jadeReleaseChannel": "alpha",
   "private": true,
   "description": "Standalone build and test workspace for Jade Native Runner VS Code extension",

@@ -1,3 +1,8 @@
+# 0.23.21-alpha.32 - Run Jade tests with installed .NET assemblies
+
+- Run selected tests through the configured Jade runtime so unsigned .NET assemblies resolve from its usual locations.
+- Keep saved class navigation working when Windows opens a class through a filesystem alias.
+
 # 0.23.21-alpha.31 - Run All on Jade test containers
 
 - Use the double-triangle button beside Run to execute all tests in the selected Jade test container.
