@@ -256,6 +256,9 @@ function completeJoxFixture(t,{configured=false,cancelDetect=false,cancelReview=
  const collection=()=>{const values=new Map();return{add:item=>values.set(item.id,item),replace:items=>{values.clear();for(const item of items)values.set(item.id,item);},forEach:fn=>values.forEach(fn),get:id=>values.get(id),get size(){return values.size;}};};
  const controller={items:collection(),createTestItem:(id,label)=>({id,label,children:collection()}),createRunProfile(){},dispose(){}};
  f.vscode.EventEmitter=Emitter;f.vscode.TestRunProfileKind={Run:1};f.vscode.tests={createTestController:()=>controller};f.vscode.window.createTreeView=()=>({dispose(){}});
+ f.vscode.workspace.registerFileSystemProvider=()=>({dispose(){}});
+ f.vscode.window.registerCustomEditorProvider=()=>({dispose(){}});
+ f.vscode.Uri.from=parts=>({...parts,toString:()=>parts.scheme+':'+parts.path+'?'+parts.query});
  f.vscode.window.withProgress=async(options,run)=>run({report(){}},{isCancellationRequested:cancelWorking&&/Creating Working/.test(options.title),onCancellationRequested:()=>({dispose(){}})});
  const settings={installPath:'C:/Chosen Jade',databasePath:'C:/Chosen Source/system',iniPath:'C:/Chosen Source/source.ini',server:'singleUser'};
  const capabilities={id:'jox',catalogue:true,initialization:true,nativeTests:true,projectionRead:true,projectionEdit:true,documentReopen:true};
