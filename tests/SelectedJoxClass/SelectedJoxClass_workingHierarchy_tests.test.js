@@ -8,7 +8,7 @@ const { loadSelectedJoxClass } = require('../../extension/src/selected-jox-class
 const { loadWorkingClassHierarchy } = require('../../extension/src/working-class-hierarchy');
 
 async function setup(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jade-working-hierarchy-'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jade-working-hierarchy-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const save = async (name, source) => {
     const file = path.join(root, 'schemas', 'AppSchema', 'types', name + '.jox');

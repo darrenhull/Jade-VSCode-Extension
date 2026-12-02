@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const fs = require('node:fs/promises');
 const { createClassWorkspaces } = require('./class-workspace');
 const { parseClass, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
 const { loadWorkingClassHierarchy, loadWorkingDeclaringIdentity } = require('./working-class-hierarchy');
@@ -301,13 +302,18 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     onInstances: row => options.instances?.({ schema: row.entity.qualifiedName?.schema, className: row.entity.name, projectRoot: row.project.folder.uri.fsPath })
   });
   async function attachSaved(document, panel) {
-    const uri = document.uri.toString();
+    const documentUri = document.uri.toString();
+    let uri = documentUri, file = document.uri.fsPath;
     let row = pending.get(uri);
+    if (!row) {
+      file = await fs.realpath(file);
+      uri = vscode.Uri.file(file).toString();
+      row = pending.get(uri);
+    }
     if (!row) {
       const folder = vscode.workspace.getWorkspaceFolder(document.uri);
       if (!folder) throw Error('Open the saved JOX class from its Working project in Object Explorer.');
       const project = workspace.project(folder);
-      const file = document.uri.fsPath;
       const target = { schema: path.basename(path.dirname(path.dirname(file))), name: path.basename(file, '.jox') };
       row = await getSavedRow(project, target);
     }
@@ -430,10 +436,11 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     };
     views.set(uri, { panel, view, row, reload, currentDocument: () => document });
     const saved = vscode.workspace.onDidSaveTextDocument?.(changed => {
-      if (changed.uri.scheme === 'file' && row.saved.watchers.has(changed.uri.fsPath)) return changeSaved(row);
+      if (changed.uri.scheme === 'file' && (changed.uri.toString() === documentUri || row.saved.watchers.has(changed.uri.fsPath)))
+        return changeSaved(row);
     });
     const edited = vscode.workspace.onDidChangeTextDocument?.(({ document: changed, contentChanges }) => {
-      if (changed.uri.toString() !== uri || disposed) return;
+      if (changed.uri.toString() !== documentUri || disposed) return;
       if (activeEdit && changed.version === activeEdit.version + 1 && contentChanges?.length === 1) {
         const [{ rangeOffset, rangeLength, text }] = contentChanges;
         if (rangeOffset === activeEdit.offset && rangeLength === activeEdit.length && text === activeEdit.replacement) return;

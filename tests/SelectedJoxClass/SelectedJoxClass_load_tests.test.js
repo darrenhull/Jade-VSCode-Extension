@@ -24,7 +24,7 @@ end;
 `.replace(/\n/g, '\r\n');
 
 async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jade-selected-jox-'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jade-selected-jox-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, '.git'));
   async function write(schema, text, directory = 'schemas') {
