@@ -41,7 +41,7 @@ async function readSource(vscode, current, cache) {
   return { document, selection, text: document.getText() };
 }
 
-function testHtml(webview, title, owner, stylesheet) {
+function testHtml(webview, title, owner, stylesheet, sourceScript) {
   const nonce = randomUUID();
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -60,10 +60,10 @@ ${stylesheet ? '<link rel="stylesheet" href="' + escape(stylesheet) + '">' : ''}
       <h2 id="result" role="status">Not run</h2><p id="result-message"></p><p id="action-error" role="alert"></p>
     </div></section>
     <section aria-label="Test source"><h2>Source</h2><p id="source-error" role="status">Loading saved source…</p>
-      <pre id="member-detail" hidden></pre>
+      <pre id="member-detail" tabindex="0" aria-label="Jade test method source" hidden></pre>
     </section>
   </section>
-</main><script nonce="${nonce}">
+</main>${sourceScript ? '<script nonce="' + nonce + '" src="' + escape(sourceScript) + '"></script>' : ''}<script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
 const byId = id => document.getElementById(id);
 const run = byId('run');
@@ -81,8 +81,11 @@ window.addEventListener('message', ({ data }) => {
     run.disabled = data.result.busy;
   }
   if (data.source !== undefined || data.sourceError) {
-    byId('member-detail').hidden = data.source === undefined;
-    byId('member-detail').textContent = data.source || '';
+    const preview = byId('member-detail');
+    preview.hidden = data.source === undefined;
+    if (data.source !== undefined && window.jadeMethodEditor?.highlightSource)
+      window.jadeMethodEditor.highlightSource(preview, data.source);
+    else preview.textContent = data.source || '';
     byId('source-error').textContent = data.sourceError || '';
   }
   if (data.error) byId('action-error').textContent = data.error;
@@ -113,9 +116,9 @@ function registerTestWorkspace(vscode, context, { findItem, restoreItem, details
       const value = item && details(item);
       const method = value?.entity.testIdentity.method || path.posix.basename(document.uri.path || '', '.jade-test');
       const owner = value ? value.entity.testIdentity.schema + '::' + value.entity.testIdentity.class : '';
-      if (context.extensionUri) panel.webview.options = { enableScripts: true,
-        localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')] };
-      const stylesheet = context.extensionUri && panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'class-workspace.css'));
+      const media = context.extensionUri && vscode.Uri.joinPath(context.extensionUri, 'media');
+      if (media) panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
+      const asset = name => media && panel.webview.asWebviewUri(vscode.Uri.joinPath(media, name));
       panel.title = method || 'Test Workspace';
       const post = data => { void Promise.resolve(panel.webview.postMessage(data)).catch(() => {}); };
       const sendResult = () => {
@@ -155,7 +158,8 @@ function registerTestWorkspace(vscode, context, { findItem, restoreItem, details
         subscription.dispose();
         if (views.get(id) === sendResult) views.delete(id);
       });
-      panel.webview.html = testHtml(panel.webview, method || 'Test Workspace', owner, stylesheet);
+      panel.webview.html = testHtml(panel.webview, method || 'Test Workspace', owner,
+        asset('class-workspace.css'), asset('method-editor.js'));
     }
   };
   context.subscriptions.push(changes,

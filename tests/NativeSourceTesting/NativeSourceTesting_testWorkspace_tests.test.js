@@ -43,6 +43,8 @@ test('Testing leaves open their qualified Test Workspace and run only that metho
   assert.deepEqual(calls[0][1][0].testIdentities, [entities[1].testIdentity]);
   assert.ok(messages.some(message => message.result?.status === 'passed'));
   assert.match(panel.webview.html, /SecondTests/);
+  assert.match(panel.webview.html, /method-editor\.js/);
+  assert.doesNotMatch(panel.webview.html, /unsafe-inline/);
   close();
   testing.controller.items.delete(root.id);
   messages.length = 0;

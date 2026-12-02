@@ -39,7 +39,7 @@
     function notice(message) {text("notice",message);byId("notice").hidden=!message;}
     function updateSaveView(){const dirty=!!snapshot?.document?.dirty,pending=pendingDraft||editor?.hasPending?.(),waiting=saveMode==="saving"||saveMode==="flushing",file=snapshot?sourceLabel({...snapshot.identity,file:snapshot.document?.uri || snapshot.identity?.file}):"current file",button=byId("save-document");button.disabled=waiting||unappliedDraft||!snapshot||!dirty&&!pending;button.textContent=waiting?"Saving…":"Save file";button.title="Save the entire "+file+" (Ctrl+S)";const state=waiting?saveMode==="flushing"?"Finishing pending edits…":"Saving…":saveMode==="error"?"Save failed; edits retained":pending?"Pending edits":dirty?"Unsaved changes":saveMode==="saved"?"Saved":"All changes saved";text("save-feedback","Entire file · "+file+" · "+state);}
     function showUnappliedDraft(){unappliedDraft=true;const label=activeMemberKind==="property"?"property":activeMemberKind==="reference"?"reference":"method";text("editor-status","Unapplied "+label+" draft · This draft has not replaced the backing source document. Review the recovery actions before changing the source.");updateSaveView();}
-    function showSourceStatus(native){if(unappliedDraft){showUnappliedDraft();return;}if(native?.reason){text("editor-status",native.reason);return;}const file=native?.uri || snapshot?.document?.uri || snapshot?.identity?.file;text("editor-status","Editing the backing source document · "+sourceLabel({...snapshot?.identity,file}));byId("editor-status").title=sourcePath(file);}
+    function showSourceStatus(native){if(unappliedDraft){showUnappliedDraft();return;}if(native?.reason){text("editor-status",native.reason);return;}const file=native?.uri || snapshot?.document?.uri || snapshot?.identity?.file;text("editor-status",(native?.readOnly?"Source preview · ":"Editing the backing source document · ")+sourceLabel({...snapshot?.identity,file}));byId("editor-status").title=sourcePath(file);}
     const copilotPanel=node("section",undefined,"recovery-card");
     copilotPanel.classList.add("inline-copilot");copilotPanel.hidden=true;copilotPanel.setAttribute("aria-label","Inline Copilot");
     const copilotPrompt=node("textarea");copilotPrompt.id="copilot-prompt";copilotPrompt.maxLength=4000;
@@ -69,12 +69,18 @@
     copilotCancel.addEventListener("click",()=>{send({command:"copilotCancel"});resetCopilot();byId("copilot-edit").focus();});
     function editorSnapshot(value) {
       const native=value?.editorMode==="native";
-      byId("native-editor-guide").hidden=!native;
+      const readOnly=native || value?.available!==true || value?.readOnly===true;
+      byId("native-editor-guide").hidden=!native || value?.readOnly===true || value?.available!==true;
       byId("copilot-edit").hidden=value?.canEditWithCopilot !== true;
       if(!copilotPanel.hidden&&copilotVersion!==value?.version){send({command:"copilotCancel"});resetCopilot();}
       copilotVersion=value?.version;
-      byId("method-editor").hidden=native;
-      byId("embedded-save-hint").hidden=native;
+      byId("method-editor").hidden=readOnly;
+      byId("embedded-save-hint").hidden=readOnly;
+      const preview = byId("method-source-preview"), source = value?.text || "";
+      preview.hidden = !readOnly || !source;
+      const highlight = window.jadeMethodEditor?.highlightSource;
+      if (!preview.hidden && !value?.declarationOnly && highlight) highlight(preview, source);
+      else preview.textContent = preview.hidden ? "" : source;
       return native?{...value,readOnly:true}:value;
     }
     function closePicker() { pickerOpen=false;byId("member-rail").classList.remove("picker-open");byId("member-picker").setAttribute("aria-expanded","false"); }
@@ -131,7 +137,7 @@
       byId("clear-search").hidden=snapshot.emptyClearFilters===false;
     }
     function render(value,focus) {
-      if(selectedId!==(value.state?.selectedId || "")){resetCopilot();byId("copilot-edit").hidden=true;}
+      if(selectedId!==(value.state?.selectedId || "")){resetCopilot();byId("copilot-edit").hidden=true;byId("method-editor").hidden=true;byId("method-source-preview").hidden=true;}
       snapshot=value;selectedId=value.state?.selectedId || "";
       byId("workspace").dataset.viewId=value.viewId || "";
       const identity=value.identity||{};text("class-name",identity.qualifiedName || [identity.schema,identity.name || identity.owner].filter(Boolean).join("::") || "Class workspace");
