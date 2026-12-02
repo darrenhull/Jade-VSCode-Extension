@@ -1,3 +1,8 @@
+# 0.23.21-alpha.28 - Run selected Jade tests directly
+
+- Run selected tests against the verified stock Working revision without building the source catalogue.
+- Bundle a Jade CLI 0.11.18 candidate for preview testing.
+
 # 0.23.21-alpha.27 - Discover saved Jade tests
 
 - Discover tests in saved JOX test schemas without preparing the source index. Test execution resolves the selected class against the native provider.
