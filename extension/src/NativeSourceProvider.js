@@ -456,7 +456,7 @@ class NativeSourceProvider {
     return result;
   }
 
-  async executeBatch(command, operations, { token, output } = {}) {
+  async executeBatch(command, operations, { token, output, onTestOutcomes } = {}) {
     if (!['build', 'test', 'workspace.run'].includes(command)) throw Error('Unsupported semantic execution command.');
     if (!Array.isArray(operations) || !operations.length) throw Error('Select native source operations before execution.');
     if (token?.isCancellationRequested) return operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } }));
@@ -467,7 +467,7 @@ class NativeSourceProvider {
     const capabilities = hasTestIdentities ? await this.capability() : undefined;
     const stockTests = capabilities?.stockWorkingTests === true;
     if (stockTests && capabilities.stockWorkingTestBatch === true)
-      return this.executeStockTestBatch(operations, capabilities, { token, output });
+      return this.executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes });
     let snapshot;
     if (!stockTests) {
       const started = performance.now();
@@ -518,13 +518,40 @@ class NativeSourceProvider {
     return results;
   }
 
-  async executeStockTestBatch(operations, capabilities, { token, output }) {
+  async executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes }) {
     const identities = operations.flatMap(({ testIdentities, selection }) => testIdentities || selection.savedTestIdentities);
     const singleRun = capabilities.stockWorkingTestBatchVersion === 2;
     const limit = singleRun ? capabilities.stockWorkingTestBatchMaxTests : 4096;
     const results = [];
+    const testKey = ({ schema, class: owner, method }) => JSON.stringify([schema, owner, method]);
+    const selected = singleRun ? new Set(identities.map(testKey)) : undefined;
+    const confirmed = new Map();
+    const accept = (rows, schema) => {
+      const completed = [];
+      if (!Array.isArray(rows)) return completed;
+      for (const row of rows) {
+        if (!row || (schema !== undefined && row.schema !== schema) || !['passed', 'failed', 'skipped'].includes(row.status)) continue;
+        const key = testKey(row);
+        if (!selected.has(key) || confirmed.has(key)) continue;
+        confirmed.set(key, row);
+        completed.push(row);
+      }
+      return completed;
+    };
+    const events = singleRun ? packet => {
+      if (packet.event !== 'test.schemaCompleted' || typeof packet.schema !== 'string') return;
+      const completed = accept(packet.results, packet.schema);
+      if (completed.length) onTestOutcomes?.(completed);
+    } : undefined;
     const finish = terminal => {
-      const result = { ...terminal, report: { ...terminal.report, tests_selected: identities.length, results } };
+      const report = { ...terminal.report, tests_selected: identities.length,
+        results: singleRun ? [...confirmed.values()] : results };
+      if (singleRun && report.tests_completed === true && report.results.length !== identities.length) {
+        report.tests_completed = false;
+        report.error ||= 'The native batch did not confirm an outcome for every selected test.';
+        terminal = { ...terminal, passed: false, code: terminal.code || 2 };
+      }
+      const result = { ...terminal, report };
       return operations.map(() => ({ result, qualifiedBatch: true }));
     };
     if (singleRun) {
@@ -551,12 +578,13 @@ class NativeSourceProvider {
           if (singleRun && Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, command: 'test', ...body })) >
               16 * 1024 * 1024 - 1024)
             throw Error('The selected tests exceed the Jade CLI request size limit. Select a smaller test set.');
-          reply = await this.requestExecution('test', body, { token, output }, connection);
+          reply = await this.requestExecution('test', body, { token, output, events }, connection);
         }
       } catch (error) {
         reply = error.result || { passed: false, code: 2, report: { error: error.message } };
       }
-      if (Array.isArray(reply.report?.results)) results.push(...reply.report.results);
+      if (singleRun) accept(reply.report?.results);
+      else if (Array.isArray(reply.report?.results)) results.push(...reply.report.results);
       if (!reply.passed || terminal.passed) terminal = reply;
       if (reply.cancelled || reply.report?.tests_completed !== true || reply.report?.cleanup_complete !== true) {
         terminal = reply;
@@ -604,9 +632,11 @@ class NativeSourceProvider {
       semanticSelection: clone(selection) }, { token, output }, connection);
   }
 
-  async requestExecution(command, body, { token, output }, connection) {
-    const request = this.client.request(command, body, output, undefined, connection);
+  async requestExecution(command, body, { token, output, events }, connection) {
     let terminal = false;
+    const request = this.client.request(command, body, output, events && (packet => {
+      if (!terminal) events(packet);
+    }), connection);
     const cancel = () => {
       if (terminal) return;
       try {

@@ -15,7 +15,7 @@ function fixture(options = {}) {
       if (captured && captured !== this.client) throw Error("Original connection changed");
       const request = { command, body: clone(body), client: this.client, id: ++this.nextId }; requests.push(request);
       const respond = () => {
-        if (options.reply) { const value = options.reply(command, body); if (value !== undefined) return value; }
+        if (options.reply) { const value = options.reply(command, body, _events); if (value !== undefined) return value; }
         if (command === "source.semantic.prepare") return { passed: true, code: 0, body: clone(snapshot) };
         if (command === "source.semantic.query") return { passed: true, code: 0, body: { provider: "jox", projectId: snapshot.projectId, generation: snapshot.generation, items: [], offset: body.offset, limit: body.limit, total: 0, nextOffset: null } };
         if (command === "source.semantic.read") return { passed: true, code: 0, body: clone(document) };

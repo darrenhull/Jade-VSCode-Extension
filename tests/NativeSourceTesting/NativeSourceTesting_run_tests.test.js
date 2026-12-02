@@ -9,8 +9,8 @@ function cancellation(){
 }
 function host(reply, flags){
  let f;
- f=setup({testing:true,flags,reply:(command,request)=>{
-  const supplied=reply?.(command,request,f);if(supplied!==undefined)return supplied;
+ f=setup({testing:true,flags,reply:(command,request,events)=>{
+  const supplied=reply?.(command,request,f,events);if(supplied!==undefined)return supplied;
   if(command==='source.semantic.query')return{passed:true,code:0,body:{...f.snapshot,items:['One','Other'].map((owner,index)=>({id:'test-'+index,parentId:f.document.entityId,name:'value',kind:'method',testIdentity:{schema:'Example',class:owner,method:'value'}})),total:2,offset:0,limit:100,nextOffset:null}};
  }});
  const problems=new Map(),collections=[];
@@ -74,8 +74,8 @@ const largeStockIdentities = count => Array.from({length: count}, (_, index) => 
  schema: 'Example', class: 'Type' + Math.floor(index / 90), method: 'test' + index
 }));
 function stockTestingHost(identities, flags, execute) {
- return host((command, request, fixture) => {
-  if (command === 'test' || command === 'cancel') return execute(command, request, fixture);
+ return host((command, request, fixture, events) => {
+  if (command === 'test' || command === 'cancel') return execute(command, request, fixture, events);
   if (command === 'source.semantic.query') {
    const { offset, limit } = request, end = offset + limit;
    return { passed: true, code: 0, body: { ...fixture.snapshot, offset, limit, total: identities.length,
@@ -115,6 +115,38 @@ for (const version of [undefined, 2]) test('10,211 stock tests retain every outc
  assert.equal(result.code, 1);
 });
 
+test('confirmed schema outcomes update a 10,211-test run before the terminal reply', async () => {
+ const identities = largeStockIdentities(10211);
+ let emit, finish;
+ const h = stockTestingHost(identities, { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 },
+  (command, request, _fixture, events) => {
+   assert.equal(command, 'test');
+   emit = results => events?.({ event: 'test.schemaCompleted', schema: 'Example', results });
+   return new Promise(resolve => { finish = () => resolve({ passed: false, code: 1, report: {
+    tests_completed: true, cleanup_complete: true, results: request.savedTestIdentities.map((identity, index) => ({
+     ...identity, status: index === 1 ? 'failed' : 'passed', ...(index === 1 ? { message: 'Native assertion' } : {}) }))
+   } }); });
+  });
+ await h.registered.testing.discover();
+ const pending = h.registered.testing.run({});
+ while (!finish) await turn();
+ const first = { ...identities[0], status: 'passed' }, second = { ...identities[1], status: 'failed', message: 'Native assertion' };
+ emit([first, { ...identities[2], status: 'running' }, { ...identities[2], schema: 'Foreign', status: 'passed' }]);
+ emit([first, second]);
+ const outcomes = () => h.testRuns[0].filter(row => ['passed', 'failed', 'skipped', 'errored'].includes(row.name));
+ const live = outcomes();
+ const endedEarly = h.testRuns[0].some(row => row.name === 'end');
+ finish();
+ const result = await pending;
+ assert.equal(endedEarly, false);
+ assert.deepEqual(live.map(row => [row.name, row.args[0].label]), [['passed', 'test0'], ['failed', 'test1']]);
+ assert.equal(live[1].args[1].message, 'Native assertion');
+ assert.equal(outcomes().length, identities.length);
+ assert.equal(new Set(outcomes().map(row => row.args[0].id)).size, identities.length);
+ assert.equal(result.report.results.length, identities.length);
+ assert.equal(h.requests.filter(row => row.command === 'test').length, 1);
+});
+
 test('oversized version 2 selection reports the advertised limit without starting a test', async () => {
  const h = stockTestingHost(largeStockIdentities(3),
   { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 2 },
@@ -126,15 +158,35 @@ test('oversized version 2 selection reports the advertised limit without startin
  assert.equal(h.testRuns[0].filter(row => row.name === 'errored').length, 3);
 });
 
+for (const closed of [false, true]) test('earlier schema outcomes survive ' + (closed ? 'a lost CLI connection' : 'an incomplete terminal report'), async () => {
+ const identities = largeStockIdentities(2);
+ const h = stockTestingHost(identities, { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 },
+  (_command, request, _fixture, events) => {
+   events({ event: 'test.schemaCompleted', schema: 'Example', results: [{ ...request.savedTestIdentities[0], status: 'passed' }] });
+   if (closed) return Promise.reject(Error('CLI closed before completing its request'));
+   return { passed: true, code: 0, report: { tests_completed: true, cleanup_complete: true, results: [] } };
+  });
+ await h.registered.testing.discover();
+ const result = await h.registered.testing.run({});
+ assert.equal(result.passed, false);
+ assert.match(result.report.error, closed ? /CLI closed/ : /every selected test/);
+ assert.deepEqual(result.report.results, [{ ...identities[0], status: 'passed' }]);
+ assert.deepEqual(h.testRuns[0].filter(row => ['passed', 'errored'].includes(row.name))
+  .map(row => [row.name, row.args[0].label]), [['passed', 'test0'], ['errored', 'test1']]);
+});
+
 for (const completed of [0, 1]) test('Stop cancels the sole version 2 request with ' + completed + ' confirmed outcomes', async () => {
  const stop = cancellation(), identities = largeStockIdentities(10211);
  let finish;
  const h = stockTestingHost(identities,
   { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384 },
-  (command, request) => {
-   if (command === 'test') return new Promise(resolve => { finish = () => resolve({ passed: false, code: 130,
-    cancelled: true, report: { tests_completed: false, cleanup_complete: true,
-     results: request.savedTestIdentities.slice(0, completed).map(identity => ({ ...identity, status: 'passed' })) } }); });
+  (command, request, _fixture, events) => {
+   if (command === 'test') {
+    if (completed) events?.({ event: 'test.schemaCompleted', schema: 'Example',
+     results: [{ ...request.savedTestIdentities[0], status: 'passed' }] });
+    return new Promise(resolve => { finish = () => resolve({ passed: false, code: 130,
+     cancelled: true, report: { tests_completed: false, cleanup_complete: true, results: [] } }); });
+   }
    finish();
    return { passed: true, code: 0, cancelled: true };
   });
@@ -149,6 +201,7 @@ for (const completed of [0, 1]) test('Stop cancels the sole version 2 request wi
  assert.equal(cancel.body.operationId, calls[0].id);
  assert.equal(cancel.client, calls[0].client);
  assert.equal(result.code, 130);
+ assert.equal(result.report.results.length, completed);
  assert.equal(h.testRuns[0].filter(row => row.name === 'passed').length, completed);
  assert.equal(h.testRuns[0].filter(row => row.name === 'skipped').length, identities.length - completed);
  assert.equal(h.testRuns[0].filter(row => row.name === 'errored').length, 0);

@@ -106,13 +106,29 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     running = true;
     const run = controller.createTestRun(request);
     token ||= run.token;
-    const reported = new Set(), qualifiedOutcomes = new Map();
+    const reported = new Set(), qualifiedOutcomes = new Map(), completed = new Set();
     const report = (project, result) => {
       if(reported.has(result))return;
       reported.add(result);reportDiagnostic(project,result);
       for(const entry of Array.isArray(result.report?.diagnostics)?result.report.diagnostics:[]) {
         if(!entry||typeof entry!=='object')continue;
         for(const line of diagnosticLines(entry)){run.appendOutput(line+'\r\n');output.appendLine(line);}
+      }
+    };
+    const publishOutcome = (project, item, outcome) => {
+      if (completed.has(item)) return;
+      completed.add(item);
+      if (outcome.status === 'passed') run.passed(item);
+      else if (outcome.status === 'skipped') run.skipped(item);
+      else {
+        const message = new vscode.TestMessage(outcome.message || 'Native Jade test failed.');
+        const location = diagnosticLocation(outcome);
+        if (location && (path.isAbsolute(location.source) || project.provider.projectRoot)) {
+          const source = path.isAbsolute(location.source) ? location.source : path.resolve(project.provider.projectRoot, location.source);
+          const line = location.line - 1, column = location.column - 1;
+          message.location = new vscode.Location(vscode.Uri.file(source), new vscode.Range(line, column, line, column));
+        }
+        run.failed(item, message);
       }
     };
     const requested = request.include ? [...request.include] : [];
@@ -151,7 +167,11 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
       }
       for (const [project, batches] of projects) {
         if (token?.isCancellationRequested) { batches.flat().forEach(item => run.skipped(item)); continue; }
-        batches.flat().forEach(item => run.started(item));
+        const projectItems = new Map();
+        for (const item of batches.flat()) {
+          projectItems.set(testKey(details.get(item).entity.testIdentity), item);
+          run.started(item);
+        }
         let results;
         try {
           results = await workspace.executeBatch(project, 'test', batches.map(items => {
@@ -163,10 +183,19 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
             return { selection, testIdentities: entities.map(entity => entity.testIdentity),
               settings: { schema: identity.schema, methods: items.map(item => details.get(item).entity.testIdentity.method),
                 ...(items.length === 1 ? { testIdentity: identity } : {}) } };
-          }), { token, output: text => {
-            run.appendOutput(text.replace(/\r?\n/g, '\r\n'));
-            output.append(text);
-          } });
+          }), {
+            token,
+            output: text => {
+              run.appendOutput(text.replace(/\r?\n/g, '\r\n'));
+              output.append(text);
+            },
+            onTestOutcomes: outcomes => {
+              for (const outcome of outcomes) {
+                const item = projectItems.get(testKey(outcome));
+                if (item) publishOutcome(project, item, outcome);
+              }
+            }
+          });
         } catch (error) { results = batches.map(() => ({ error })); }
         for (let index = 0; index < batches.length; index++) {
           const items = batches[index], entry = results[index];
@@ -175,7 +204,10 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
             const cancelled = error.cancelled === true || error.result?.cancelled === true;
             lastResult = error.result || { passed: false, code: cancelled ? 130 : 2, ...(cancelled ? { cancelled: true } : {}), report: { error: error.message } };
             report(project, lastResult);
-            items.forEach(item => cancelled ? run.skipped(item) : run.errored(item, new vscode.TestMessage(error.message)));
+            for (const item of items) if (!completed.has(item)) {
+              if (cancelled) run.skipped(item);
+              else run.errored(item, new vscode.TestMessage(error.message));
+            }
             continue;
           }
           const result = lastResult = entry.result;
@@ -189,6 +221,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
             }
           }
           for (const item of items) {
+            if (completed.has(item)) continue;
             const identity = details.get(item).entity.testIdentity;
             const outcome = entry.qualifiedBatch ? qualifiedOutcomes.get(result).get(testKey(identity)) :
               result.report?.results?.find(value => value.method === identity.method &&
@@ -196,18 +229,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
             if (result.cancelled && (!entry.qualifiedBatch || !outcome)) run.skipped(item);
             else if (!outcome || !entry.qualifiedBatch && (!result.report?.tests_completed || !result.report?.cleanup_complete))
               run.errored(item, new vscode.TestMessage(result.report?.error || 'Native test completion and cleanup were not confirmed.'));
-            else if (outcome.status === 'passed') run.passed(item);
-            else if (outcome.status === 'skipped') run.skipped(item);
-            else {
-              const message = new vscode.TestMessage(outcome.message || 'Native Jade test failed.');
-              const location = diagnosticLocation(outcome);
-              if (location && (path.isAbsolute(location.source) || project.provider.projectRoot)) {
-                const source = path.isAbsolute(location.source) ? location.source : path.resolve(project.provider.projectRoot, location.source);
-                const line = location.line - 1, column = location.column - 1;
-                message.location = new vscode.Location(vscode.Uri.file(source), new vscode.Range(line, column, line, column));
-              }
-              run.failed(item, message);
-            }
+            else publishOutcome(project, item, outcome);
           }
         }
       }
