@@ -43,7 +43,7 @@ test('command-created TestRun Stop cancels the captured native request and skips
  assert.equal(h.testRuns[0].at(-1).name,'end');assert.equal(stop.listeners.size,0);assert.equal(h.registered.workspace.executing,false);
 });
 
-test('default container Run and Run All each send one native batch with qualified results', async () => {
+test('container Run, the inline Run All action and global Run All each use one qualified native batch', async () => {
  const h = host((command, request) => {
   if (command !== 'test') return;
   const results = request.savedTestIdentities.map(identity => ({
@@ -54,9 +54,10 @@ test('default container Run and Run All each send one native batch with qualifie
  await h.registered.testing.discover();
  const container = h.registered.testing.controller.items.get(h.folder.uri.toString());
  await h.registered.testing.run({ include: [container] });
+ await h.commands.get('jadeNative.runAllTestsInContainer')(container);
  await h.registered.testing.run({});
  const calls = h.requests.filter(row => row.command === 'test');
- assert.equal(calls.length, 2);
+ assert.equal(calls.length, 3);
  for (const call of calls) {
   assert.deepEqual(call.body.savedTestIdentities.map(identity => identity.class), ['One', 'Other']);
   assert.equal(call.body.sourceSnapshot, undefined);
