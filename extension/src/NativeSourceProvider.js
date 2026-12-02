@@ -464,7 +464,10 @@ class NativeSourceProvider {
     const hasTestIdentities = command === 'test' && operations.every(operation =>
       operation.testIdentities?.length || operation.selection?.savedTestIdentities?.length);
     if (hasTestIdentities) testOutput?.('[Jade Tests] Checking the Working test runner.\n');
-    const stockTests = hasTestIdentities && (await this.capability()).stockWorkingTests === true;
+    const capabilities = hasTestIdentities ? await this.capability() : undefined;
+    const stockTests = capabilities?.stockWorkingTests === true;
+    if (stockTests && capabilities.stockWorkingTestBatch === true)
+      return this.executeStockTestBatch(operations, { token, output });
     let snapshot;
     if (!stockTests) {
       const started = performance.now();
@@ -513,6 +516,33 @@ class NativeSourceProvider {
       } catch (error) { results.push({ error }); stopped = { error, result: error.result }; }
     }
     return results;
+  }
+
+  async executeStockTestBatch(operations, { token, output }) {
+    const identities = operations.flatMap(({ testIdentities, selection }) => testIdentities || selection.savedTestIdentities);
+    const results = [];
+    const connection = this.connection;
+    let terminal = { passed: true, code: 0 };
+    for (let offset = 0; offset < identities.length; offset += 4096) {
+      let reply;
+      try {
+        this.validateContext();
+        this.assertConnection(connection);
+        reply = token?.isCancellationRequested ? { passed: false, code: 130, cancelled: true } :
+          await this.requestExecution('test', { cwd: this.root, config: clone(this.config),
+            savedTestIdentities: clone(identities.slice(offset, offset + 4096)) }, { token, output }, connection);
+      } catch (error) {
+        reply = error.result || { passed: false, code: 2, report: { error: error.message } };
+      }
+      if (Array.isArray(reply.report?.results)) results.push(...reply.report.results);
+      if (!reply.passed || terminal.passed) terminal = reply;
+      if (reply.cancelled || reply.report?.tests_completed !== true || reply.report?.cleanup_complete !== true) {
+        terminal = reply;
+        break;
+      }
+    }
+    const result = { ...terminal, report: { ...terminal.report, tests_selected: identities.length, results } };
+    return operations.map(() => ({ result, qualifiedBatch: true }));
   }
 
   async resolveSavedTestIds(identities, token) {

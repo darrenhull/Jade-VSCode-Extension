@@ -7,9 +7,9 @@ function cancellation(){
  const listeners=new Set(),token={isCancellationRequested:false,onCancellationRequested(listener){listeners.add(listener);return{dispose:()=>listeners.delete(listener)};}};
  return{token,cancel(){token.isCancellationRequested=true;for(const listener of listeners)listener();},listeners};
 }
-function host(reply){
+function host(reply, flags){
  let f;
- f=setup({testing:true,reply:(command,request)=>{
+ f=setup({testing:true,flags,reply:(command,request)=>{
   const supplied=reply?.(command,request,f);if(supplied!==undefined)return supplied;
   if(command==='source.semantic.query')return{passed:true,code:0,body:{...f.snapshot,items:['One','Other'].map((owner,index)=>({id:'test-'+index,parentId:f.document.entityId,name:'value',kind:'method',testIdentity:{schema:'Example',class:owner,method:'value'}})),total:2,offset:0,limit:100,nextOffset:null}};
  }});
@@ -41,6 +41,46 @@ test('command-created TestRun Stop cancels the captured native request and skips
  assert.equal(h.requests.filter(value=>value.command==='test').length,1);assert.equal(result.code,130);
  assert.equal(h.testRuns[0].filter(value=>value.name==='skipped').length,2);assert.equal(h.testRuns[0].filter(value=>value.name==='passed').length,0);
  assert.equal(h.testRuns[0].at(-1).name,'end');assert.equal(stop.listeners.size,0);assert.equal(h.registered.workspace.executing,false);
+});
+
+test('default container Run and Run All each send one native batch with qualified results', async () => {
+ const h = host((command, request) => {
+  if (command !== 'test') return;
+  const results = request.savedTestIdentities.map(identity => ({
+   ...identity, status: identity.class === 'One' ? 'passed' : 'failed', message: 'Other case failed'
+  }));
+  return { passed: false, code: 1, report: { tests_completed: true, cleanup_complete: true, results } };
+ }, { stockWorkingTests: true, stockWorkingTestBatch: true });
+ await h.registered.testing.discover();
+ const container = h.registered.testing.controller.items.get(h.folder.uri.toString());
+ await h.registered.testing.run({ include: [container] });
+ await h.registered.testing.run({});
+ const calls = h.requests.filter(row => row.command === 'test');
+ assert.equal(calls.length, 2);
+ for (const call of calls) {
+  assert.deepEqual(call.body.savedTestIdentities.map(identity => identity.class), ['One', 'Other']);
+  assert.equal(call.body.sourceSnapshot, undefined);
+ }
+ for (const run of h.testRuns) {
+  assert.equal(run.find(row => row.name === 'passed').args[0].label, 'value');
+  assert.match(run.find(row => row.name === 'failed').args[0].id, /Other/);
+  assert.equal(run.find(row => row.name === 'failed').args[1].message, 'Other case failed');
+ }
+});
+
+test('a cancelled stock batch keeps completed classes and skips the remaining descendants', async () => {
+ const h = host((command, request) => {
+  if (command !== 'test') return;
+  return { passed: false, code: 130, cancelled: true, report: {
+   tests_completed: false, cleanup_complete: true,
+   results: [{ ...request.savedTestIdentities[0], status: 'passed' }]
+  } };
+ }, { stockWorkingTests: true, stockWorkingTestBatch: true });
+ await h.registered.testing.discover();
+ const container = h.registered.testing.controller.items.get(h.folder.uri.toString());
+ await h.registered.testing.run({ include: [container] });
+ assert.deepEqual(h.testRuns[0].filter(row => ['passed', 'skipped'].includes(row.name))
+  .map(row => [row.name, JSON.parse(row.args[0].id)[2]]), [['passed', 'One'], ['skipped', 'Other']]);
 });
 
 test('native preparation cancellation skips every selected test without dispatching a class',async()=>{

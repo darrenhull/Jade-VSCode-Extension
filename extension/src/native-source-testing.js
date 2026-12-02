@@ -99,13 +99,14 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     if (request.include) request.include.forEach(visit); else controller.items.forEach(visit);
     return [...selected.values()];
   };
+  const testKey = ({ schema, class: owner, method }) => JSON.stringify([schema, owner, method]);
   let running = false;
   async function run(request, token) {
     if (running) throw Error('A Jade test operation is already running.');
     running = true;
     const run = controller.createTestRun(request);
     token ||= run.token;
-    const reported = new Set();
+    const reported = new Set(), qualifiedOutcomes = new Map();
     const report = (project, result) => {
       if(reported.has(result))return;
       reported.add(result);reportDiagnostic(project,result);
@@ -179,12 +180,15 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
           }
           const result = lastResult = entry.result;
           report(project, result);
+          if (entry.qualifiedBatch && !qualifiedOutcomes.has(result))
+            qualifiedOutcomes.set(result, new Map((result.report?.results || []).map(outcome => [testKey(outcome), outcome])));
           for (const item of items) {
             const identity = details.get(item).entity.testIdentity;
-            const outcome = result.report?.results?.find(value => value.method === identity.method &&
-              (!value.schema || value.schema === identity.schema) && (!value.class || value.class === identity.class));
-            if (result.cancelled) run.skipped(item);
-            else if (!result.report?.tests_completed || !result.report?.cleanup_complete || !outcome)
+            const outcome = entry.qualifiedBatch ? qualifiedOutcomes.get(result).get(testKey(identity)) :
+              result.report?.results?.find(value => value.method === identity.method &&
+                (!value.schema || value.schema === identity.schema) && (!value.class || value.class === identity.class));
+            if (result.cancelled && (!entry.qualifiedBatch || !outcome)) run.skipped(item);
+            else if (!outcome || !entry.qualifiedBatch && (!result.report?.tests_completed || !result.report?.cleanup_complete))
               run.errored(item, new vscode.TestMessage(result.report?.error || 'Native test completion and cleanup were not confirmed.'));
             else if (outcome.status === 'passed') run.passed(item);
             else if (outcome.status === 'skipped') run.skipped(item);
