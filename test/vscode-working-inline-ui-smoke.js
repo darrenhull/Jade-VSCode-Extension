@@ -11,6 +11,7 @@ exports.run = async (_context, api) => {
   const file = path.join(folder.uri.fsPath, 'schemas', 'Ledger', 'types', 'Widget.jox');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, '<Class name="Widget"><JadeMethod name="getValue"><source>getValue() : Integer;\nbegin\n  return 1;\nend;</source></JadeMethod></Class>');
+  fs.writeFileSync(path.join(folder.uri.fsPath, 'schemas', 'Ledger.jox'), '<Schema name="Ledger"/>');
   const project = api.workspace.project(folder);
   await api.classView.workspaces.openWorkingClass(project, { schema: 'Ledger', name: 'Widget' });
   const originalSuggest = ClassWorkspaceCopilot.prototype.suggest;
@@ -42,9 +43,28 @@ exports.run = async (_context, api) => {
       await browser.wait('document.getElementById("save-feedback").textContent.endsWith("Saved")', 'backing JOX saved');
       assert.match(fs.readFileSync(file, 'utf8'), /return 3/);
       assert.equal(await browser.windowEvaluate('Array.from(document.querySelectorAll(".monaco-list-row")).some(row => row.textContent.trim() === "Scratch Pad")'), true);
+      const notebook = await vscode.commands.executeCommand('jadeNative.newWorkspace');
+      assert.equal(notebook?.notebookType, 'jade-workspace');
+      const until = async (probe, description) => {
+        for (let i = 0; i < 100; i++) {
+          if (await probe()) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('Timed out waiting for ' + description);
+      };
+      await until(() => browser.windowEvaluate(`
+        [...document.querySelectorAll('.cell-status-item')].some(item => {
+          if (!item.textContent.includes('Choose schema')) return false;
+          item.click();
+          return true;
+        })`), 'Scratch Pad cell schema action');
+      await until(() => browser.windowEvaluate(`
+        [...document.querySelectorAll('.quick-input-widget .monaco-list-row')].some(item => item.textContent.trim() === 'Ledger')
+      `), 'saved schema in picker');
+      screenshots.push(await browser.screenshot(path.join(captures, 'scratch-pad-schema.png')));
+      await browser.keyInWindow('Enter', 13);
+      await until(() => notebook.metadata.schema === 'Ledger', 'selected schema persisted on the Scratch Pad');
     });
-    await vscode.commands.executeCommand('jadeNative.newWorkspace');
-    assert.equal(vscode.window.activeNotebookEditor?.notebook.notebookType, 'jade-workspace');
     fs.writeFileSync(process.env.JADE_HEADLESS_HOST_REPORT, JSON.stringify({ passed: true, screenshots, copilot: 'fixture model' }));
   } finally { ClassWorkspaceCopilot.prototype.suggest = originalSuggest; }
 };

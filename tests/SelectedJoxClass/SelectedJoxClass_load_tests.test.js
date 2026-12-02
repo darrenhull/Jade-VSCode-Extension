@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { loadSelectedJoxClass } = require('../../extension/src/selected-jox-class');
+const { loadSelectedJoxClass, listSavedJoxSchemas } = require('../../extension/src/selected-jox-class');
 
 const jox = `<Class name="Widget">
   <superclass name="Object"/>
@@ -130,4 +130,17 @@ test('reuses parsed files on metadata hits and replaces only the changed supercl
   const changed = (await loadSavedSuperclasses(saved, [], cache)).classes[0];
   assert.notStrictEqual(changed, first.classes[0]);
   assert.equal(changed.members[0].name, 'newMember');
+});
+
+
+test('lists schema files from the configured JOX source root without opening class files', async t => {
+  const { root, write } = await fixture(t);
+  await write('Ledger', 'This invalid class must never be parsed', 'sources/schemas');
+  await fs.writeFile(path.join(root, 'sources/schemas/Ledger.jox'), '<Schema name="Ledger"/>');
+  await fs.writeFile(path.join(root, 'sources/schemas/Accounts.JOX'), '<Schema name="Accounts"/>');
+  await fs.writeFile(path.join(root, 'sources/schemas/ignore me.jox'), '<Schema name="Ignore"/>');
+  await fs.mkdir(path.join(root, 'sources/schemas/Folder.jox'));
+  assert.deepEqual(await listSavedJoxSchemas(root, {}), ['Accounts', 'Ledger']);
+  assert.deepEqual(await listSavedJoxSchemas(root, { schemaPath: 'sources/schemas' }), ['Accounts', 'Ledger']);
+  await assert.rejects(listSavedJoxSchemas(root, { schemaPath: 'missing/schemas' }), /schemaPath folder must exist/);
 });

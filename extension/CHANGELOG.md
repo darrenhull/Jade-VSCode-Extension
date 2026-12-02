@@ -1,7 +1,7 @@
 # 0.23.21 - Edit saved Jade methods inline
 
 - Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.
-- Open Scratch Pad from Jade Tools.
+- Open Scratch Pad from Jade Tools. Choose its schema directly from the saved project without preparing the source index.
 - Browse or refresh Testing without starting a source cache rebuild. Running tests can prepare the selected project.
 - Bundle the published Jade CLI 0.11.17.
 
