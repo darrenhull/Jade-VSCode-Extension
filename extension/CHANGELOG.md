@@ -1,3 +1,9 @@
+# 0.23.21-alpha.35 - Apply saved changes to Working
+
+- Review and apply local commits and saved JOX edits from Apply Working Changes, directly below Set Up Project.
+- Apply and continue the original selection from Testing or Scratch Pad after Working compiles successfully.
+- Edit inherited saved methods in their declaring class and use the same Edit with Copilot sparkle as Scratch Pad.
+
 # 0.23.21-alpha.34 - Highlight Jade source and open individual test views
 
 - Highlight Jade source in Class Workspace and Test Workspace. Select a test to view its method and result or run it again.
