@@ -2,9 +2,28 @@
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const { setup } = require('./fixtures/vscode.cjs');
 const { NativeSourceWorkspace } = require('../../extension/src/NativeSourceWorkspace');
-const { createSemanticWorkspaceTransport } = require('../../extension/src/native-source-workspaces');
+const { createSemanticWorkspaceTransport, listScratchSchemas } = require('../../extension/src/native-source-workspaces');
 const { JadeWorkspaceRunner } = require('../../extension/src/JadeWorkspaceRunner');
 const document = () => ({ version: 1, uri: { toString: () => 'untitled:Generic.jade' }, getText: () => 'begin\n write 42;\nend;' });
+
+test('Scratch schema picker merges shared Working choices with saved-only schemas and falls back to saved', async t => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), require('../../extension/package.json').version + '-scratch-schemas-'));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const folder = { uri: { fsPath: root } };
+  const schemas = path.join(root, 'schemas');
+  await fs.mkdir(schemas);
+  await Promise.all(['SavedSchema', 'SharedSchema'].map(name => fs.writeFile(path.join(schemas, name + '.jox'), '')));
+  const config = { workspaceRoots: [root] };
+  const working = requested => {
+    assert.equal(requested, folder);
+    return ['WorkingSchema', 'SharedSchema'];
+  };
+  assert.deepEqual(await listScratchSchemas(folder, config, working), ['SavedSchema', 'SharedSchema', 'WorkingSchema']);
+  assert.deepEqual(await listScratchSchemas(folder, config, () => { throw Error('Disconnected'); }), ['SavedSchema', 'SharedSchema']);
+  assert.deepEqual(await listScratchSchemas(folder, { ...config, schemaPath: 'missing' }, working), ['SharedSchema', 'WorkingSchema']);
+  await assert.rejects(listScratchSchemas(folder, { ...config, schemaPath: 'missing' }));
+});
 function fixture(options = {}) {
   const f = setup({ flags: { nativeScratch: options.supported !== false, ...options.flags }, reply: (command, body) => {
     if(options.nativeReply){const result=options.nativeReply(command,body);if(result!==undefined)return result;}
