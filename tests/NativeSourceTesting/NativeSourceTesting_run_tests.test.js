@@ -145,6 +145,14 @@ test('closing one workspace folder prunes its tests and Run All retains only liv
  const listenersBefore=f.changed.listeners.size;
  const testing=registerNativeSourceTesting(f.vscode,f.context,workspace),controller=testing.controller;
  try{
+  await controller.resolveHandler();await controller.refreshHandler();
+  assert.equal(controller.items.size,2);
+  assert.equal(f.requests.some(row=>row.command==='source.semantic.prepare'||row.command==='source.semantic.query'),false);
+  const coldRoot=controller.items.get(f.folder.uri.toString());
+  assert.match(coldRoot.description,/Run to discover/);
+  const coldRun=await testing.run({include:[coldRoot]});
+  assert.equal(coldRun.passed,true);
+  assert.deepEqual(f.requests.filter(row=>row.command==='source.semantic.prepare').map(row=>row.body.cwd.replaceAll('\\','/')),[f.folder.uri.fsPath, f.folder.uri.fsPath]);
   await testing.discover();assert.equal(controller.items.size,2);
   const removedRoot=controller.items.get(f.folder.uri.toString()),retainedRoot=controller.items.get(second.uri.toString()),removedProject=workspace.project(f.folder);
   const removedId=removedProject.provider.binding().projectId,retainedId=workspace.project(second).provider.binding().projectId;

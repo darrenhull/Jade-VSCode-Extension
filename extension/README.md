@@ -1,6 +1,6 @@
-# Jade Tools for VS Code
+# Jade Tools
 
-Jade Tools works with saved JOX files and an installed Jade runtime on Windows. It uses a bundled native CLI for database operations. The Jade IDE and a separate Node.js installation are unnecessary for the installed extension.
+Jade Tools works with saved JOX files and an installed Jade runtime on Windows. Use a compatible ANSI or Unicode Jade runtime. It uses a bundled native CLI for database operations. The Jade IDE is not required, and the extension does not require a separate Node.js installation. Jade Tools is an independent extension unaffiliated with Jade Software.
 
 ## Install
 
@@ -9,11 +9,11 @@ Download the VSIX for the release you want. In VS Code open **Extensions**, choo
 | Release | What it contains |
 | --- | --- |
 | [Stable extension 0.23.20](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.20) | Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15), the CLI pinned on the extension's default branch. This is the stable workflow described below. |
-| [GitHub preview 0.23.21-alpha.24](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.24) | Bundles its own preview runtime. Includes the Working-backed Object Explorer, inheritance browsing, and the editor and instance inspection changes in [Preview features](#preview-features). |
+| [GitHub preview 0.23.21-alpha.25](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) | Bundles Jade CLI 0.11.17. Includes the Working-backed Object Explorer, inheritance browsing, and the editor and instance inspection changes in [Preview features](#preview-features). |
 
-This repository builds from the CLI recorded in the checked-in distribution manifest. The alpha.24 editor source is under review with the 0.11.15 pin. Install the published alpha.24 VSIX to use the qualified preview runtime and its Working features.
+This repository builds from the CLI recorded in the checked-in distribution manifest. The current preview bundles Jade CLI 0.11.17, restores inline editing and Scratch Pad access, and opens Testing using available test metadata.
 
-The CLI updater checks for published stable CLI updates on a best-effort schedule of about five minutes. A later standalone CLI release reaches the extension through a reviewed dependency update and a new extension release.
+The CLI updater checks for published stable CLI updates on a best-effort schedule of about five minutes. This is not a five-minute delivery guarantee. The updater opens a Draft dependency pull request for review. A later standalone CLI release reaches the extension through a reviewed dependency update and a new extension release.
 
 ## Set up an existing Working database
 
@@ -32,7 +32,7 @@ The extension detects `schemas/` and `sources/schemas/`. Set `schemaPath` in `ja
 }
 ```
 
-`schemaPath` is relative to the Git repository root. The folder must stay inside the checkout and its final component must be `schemas`. Setup preserves the project file and validates the saved JOX and database paths. For a separate Source database, explicitly select `workingMode: "source-backed"` and use **Create Working copy and extract sources** with a configuration and CLI that advertise extraction. The current stable bundle's legacy `workingMode: "git-first"` vendor-seed route is unavailable. Provision an existing compatible Working database for the default checkout route.
+`schemaPath` is relative to the Git repository root. The folder must stay inside the checkout and its final component must be `schemas`. Setup preserves the project file and validates the saved JOX and database paths. For a separate Source database, explicitly select `workingMode: "source-backed"` and use **Create Working copy and extract sources** with a configuration and CLI that advertise extraction. Source remains separate and is not published by setup or local testing. Standalone builds support the qualified source and runtime operations described below. General structural editing and Source publication are not qualified. The current stable bundle's legacy `workingMode: "git-first"` vendor-seed route is unavailable. Provision an existing compatible Working database for the default checkout route.
 
 ### Setup diagnostics
 
@@ -55,11 +55,11 @@ Read the stage and cause in **Jade Project Setup** when setup fails. Setup may a
 
 ## Preview features
 
-The [alpha.24 GitHub preview](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.24) also includes the [alpha.23 Working hierarchy changes](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.23):
+The [alpha.25 GitHub preview](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) also includes the [alpha.23 Working hierarchy changes](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.23):
 
 - **Object Explorer** uses the read-only Working connection from Database Objects after an explicit connect. It loads schema and class pages on demand, searches within the selected schema, and opens the saved JOX declaration when present. Expanding a class reads its saved member declarations or shows deployed metadata if the file is missing.
 - **Class Workspace** follows the superclass chain to `RootSchema::Object`. Saved files supply source. Ancestors available only in Working contribute read-only metadata. Saving an ancestor refreshes its source preview while reusing native metadata for the current Working snapshot.
-- **Edit in VS Code** opens the exact saved declaration in the normal editor. **Edit with Copilot** focuses that declaration and opens VS Code Inline Chat without sending a prompt. Suggestions depend on the installed provider and sign-in. Class Workspace fills the available editor width and keeps the member picker available in narrow groups.
+- **Class Workspace** edits the selected saved JOX method inline. **Edit with Copilot** opens a prompt and review panel in the same view. Suggestions depend on Copilot availability and sign-in. **Open Original Source** opens the full JOX file. Class Workspace fills the available editor width and keeps the member picker available in narrow groups.
 - **Database Objects** checks the selected instance's saved class path without starting whole-checkout source preparation. **Open class source** opens the corresponding saved file. For a class shown under a different schema, Object Explorer checks its exact declaring schema. When source is unavailable, the UI reports the paths it checked.
 
 See [native class search and paging tracking](https://github.com/darrenhull/Jade-VSCode-Extension/issues/15). Jade Tools is independent of Jade Software.

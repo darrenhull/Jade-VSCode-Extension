@@ -151,6 +151,7 @@ function parseClass(text, file, { schema, name }, directory) {
       if (tag === 'type') member.type = attributes.name;
       if (tag === 'typeMethod') member.typeMethod = true;
     }
+    if (depth > 2 && stack[2]?.tag === 'source') stack[2].complex = true;
     stack.push(entry);
   };
   parser.ontext = parser.oncdata = value => {
@@ -165,6 +166,9 @@ function parseClass(text, file, { schema, name }, directory) {
         member.text = entry.text;
         member.sourceStart = entry.bodyStart;
         member.sourceEnd = Math.max(entry.bodyStart, text.lastIndexOf('</', parser.position - 1));
+        const raw = text.slice(member.sourceStart, member.sourceEnd);
+        member.sourceStyle = entry.complex || text[entry.bodyStart - 2] === '/' ? undefined :
+          !raw.includes('<') ? 'escaped' : /^<!\[CDATA\[[\s\S]*?\]\]>$/.test(raw) ? 'cdata' : undefined;
       } else if (entry.tag === 'access' || entry.tag === 'subAccess') member[entry.tag] = entry.text.trim();
     }
     if (stack.length !== 1 || !entry.kind) return;
@@ -176,8 +180,8 @@ function parseClass(text, file, { schema, name }, directory) {
     const end = parser.position;
     members.push({ id, name: entry.name, kind, owner: name, schema,
       access: entry.access, subAccess: entry.subAccess === 'hidden' ? 'subschemaHidden' : entry.subAccess, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
-      start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd,
-      text: entry.text || text.slice(entry.start, end) });
+      start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd, sourceStyle: entry.sourceStyle,
+      text: entry.sourceStyle ? entry.text : entry.text || text.slice(entry.start, end) });
   };
   try {
     parser.write(text).close();
@@ -315,4 +319,4 @@ async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
   }
 }
 
-module.exports = { createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };
+module.exports = { parseClass, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };

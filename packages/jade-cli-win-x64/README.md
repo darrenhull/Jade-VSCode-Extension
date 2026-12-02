@@ -1,11 +1,12 @@
 # Jade CLI — native C++
 
-## 0.11.11
+## Latest release · [0.11.16](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.16)
 
-- Set up an existing Working database using only saved Git changes, without building the full source catalogue first.
-- Reuse the source catalogue after restarting, refreshing changed files only.
-- Show setup stages and elapsed progress, with broker exit details when a connection fails.
-- Preserve ignored deletions and saved edits hidden by Git index flags.
+- Set Up Project reports the underlying JadeGit deployment-planning error and includes the saved JOX path when JadeGit supplies it.
+- Existing ANSI Working Setup applies supported saved class, method and property changes. It advances the recorded checkout after Jade verifies the affected schemas and methods.
+- Repeating Setup on an unchanged checkout skips the load. Setup can reconcile the selected Working database without preparing the full source catalogue.
+
+This source tree also documents the proposed 0.11.17 stock JadeGit setup and Existing Working catalogue and hierarchy. For the 0.11.16 package, use the bundled setup behavior described below.
 
 `jade-cli.exe` is a native Windows C++ executable. Command handling, configuration discovery, the shared broker, dependency selection, Working database preparation and build/test orchestration run in C++. There is no embedded Node runtime, JavaScript engine or Python process in the CLI.
 
@@ -15,7 +16,7 @@ The JOX engine is pinned to JadeGit v0.18.1. Native JOX operations require match
 
 ## Project Working files
 
-JOX projects default to the existing configured `databasePath` as Working. Saved Git source under `schemas` (or the repo-relative `schemaPath`) is reconciled directly into that database after reviewed confirmation. This route creates no second database and performs no extraction, backup or restore. See [Existing Working checkout synchronization](#existing-working-checkout-synchronization) for its supported changes and safety checks.
+JOX projects use the configured `databasePath` as Existing Working by default. After target review, installed stock JadeGit applies saved checkout source under the repository-root `schemas/` directory directly to the selected database. See [Existing Working checkout synchronization](#existing-working-checkout-synchronization) for the supported layouts and options.
 
 Explicit `workingMode: "source-backed"` retains the isolated database workflow described below. In that mode, new configured workspaces default their managed Working database in the first selected workspace root under `.jade/working`. This is persistent unpublished state, separate from disposable `.jade/source-index` metadata. An explicit `workingDatabaseDirectory` still selects an external or dedicated project Working directory. Relative explicit paths in `jade.json` resolve against that configuration file. The automatic default follows the configured workspace root, not process cwd. Recreate generations use separate descendants and preserve previous data.
 
@@ -278,18 +279,22 @@ On confirmed sync, `report.repositoryHead` identifies Working's accepted commit 
 
 ### Existing Working checkout synchronization
 
-Existing Working debugging is available for the exact supported ANSI debugger profile. Read-only object inspection remains tracked separately in issue #168.
+Existing Working supports read-only database inspection via `inspect.catalog`. Request `args.view: "schemas"` to list schemas and counts. Use the returned `snapshotId` for a class page scoped to the selected schema. Both requests use the same retained read-only connection. Existing Working debugging requires the supported ANSI debugger profile.
 
-JOX checkout setup uses the configured `databasePath` as Working. Preview with `working.location` and pass its `expectedWorkingIdentity` and `overwriteWorkingChanges: true` to `working.initialize`. Confirmation acknowledges that saved checkout source may overwrite unexported Working source. Setup clones the local Git repository into Working when the native repository is missing. On subsequent setup runs it applies the selected JOX changes and verifies the checked-out branch and exact commit in native JadeGit before accepting the result. This route uses one existing database. The separate database-backed workflow uses `workingMode: "source-backed"`.
+For Existing Working, `inspect.hierarchy` uses the same inspection consumer as `inspect.catalog`. Pass the selected class `oid`, `schema` and `name` with the catalogue `snapshotId` and `connectionEpoch` in `args`. The response follows the deployed superclass chain and gives each row a native identity and its declaring identity. Use `ownerOid` to page declared properties, references, methods, type methods or constants for an ancestor. An optional `kind` narrows the page to that declaration kind. Each page contains at most 100 declarations and includes `nextOffset` for continuation. The hierarchy query reads Working metadata and does not prepare a Git source catalogue or return system member bodies.
 
-Set optional `schemaPath` in `jade.json` to the repository-relative native schema folder, for example `"schemaPath": "src/schemas"`. The default is `schemas`. The folder must exist inside the checkout, contain saved JOX, and be locally available. First-time repository creation and later reconciliation both use the configured folder. Keep the leaf name lowercase `schemas` to match JadeGit's native layout. Absolute/network/outside paths and traversal are refused before synchronization. This does not rewrite the project file or move source.
+Preview JOX checkout setup with `working.location`. Pass the reviewed Working identity as `expectedWorkingIdentity`, the returned `deploymentProvider`, and `overwriteWorkingChanges: true` to `working.initialize`. Stock JadeGit loads the frozen saved checkout into a clean Existing Working database or applies it to a clean Working database already linked to the repository. Setup checks that the native deployment settled at the exact saved input before reporting success. First-time setup and later stock synchronization both use Set Up Project.
+
+Stock setup uses locally available JOX under the repository-root `schemas/` directory. To use the previous managed reconciliation route, set `"joxDeploymentProvider": "bundled"` in `jade.json`. That route supports repository-relative `schemaPath` values ending in lowercase `schemas`, such as `"src/schemas"`. The separate database-backed workflow uses `workingMode: "source-backed"`.
 
 
-The CLI checks local fixed storage and exact database/INI identity before writing, keeps execution-only files outside the database, and uses the maintained native JadeGit baseline plus saved disk source. Accepted cursors support no-op/restart and A-to-B-to-A method-body changes; failed/cancelled/partial apply never advances the cursor. The new baseline/direct binding must be included in the managed native component before shipment; older components refuse it. Confirmed initial overwrite supports bounded native method-body changes, including when recorded HEAD already equals disk. Unsupported metadata/structural changes are refused before dispatch.
+The bundled route checks local fixed storage and exact database and INI identity before writing. It keeps execution files outside the database and uses the maintained native baseline with the saved disk source. Accepted cursors support restart, unchanged runs and successive method-body changes.
+
+On a bundled deployment-planning failure, Setup reports the underlying JadeGit error and the affected JOX path when available. For example, the malformed-file regression reports `Load failed [schemas/RestoredSchema/types/Broken.jox]` with `XML_ERROR_PARSING_ELEMENT`. A planning failure stops the operation before upload. A native compiler failure reports the affected method and preserves the last successful checkout record.
 
 The opt-in [connected retry regression](https://github.com/darrenhull/Jade-CLI/blob/main/native-cli/jox/managed/qualification/test_existing_checkout_retry.py) copies a closed disposable ANSI database and a local JOX checkout, interrupts the first native load, and checks retry and no-op behavior. Run it with `--help` for the fixture and staged distribution inputs. It retains the test copy for diagnosis.
 
-Existing ANSI Working Setup and Sync select the packaged provider matching the active `JadeGitSchema`. The supported schema generations are JadeGit 0.16.1 (`GitChangeSet`) and 0.18.1 (`ChangeSet`). A cold connection reads schema metadata with patch hooks disabled, then verifies the selected revision before opening the managed provider. The probe uses the configured native request deadline and took about nine seconds on the two branch-reconciliation fixtures. Warm operations reuse the retained connection. The legacy helper uses Windows application-local DLL redirection so both JADE callbacks and the CLI bind to the same packaged JadeGit libraries, without changes to the installed runtime or Windows registry. Setup and Sync keep the configured Working database in place and require a stable, unambiguous schema. Legacy native tests, Scratch, and debugging require a separate qualification. Native branch verification for the Unicode package remains a separate compatibility item.
+Stock setup has connected ANSI coverage for JadeGit 0.16.1 (`GitChangeSet`) and 0.18.1 (`ChangeSet`). The Unicode stock helper is included. Connected Unicode stock setup verification remains open. The bundled route selects its packaged provider for the active `JadeGitSchema`. Legacy native tests, Scratch and debugging require their own qualification.
 
 First-time repository loading on JadeGit 0.16.1 requires structural JOX in the format exported by that generation. For example, an application export that contains a nested `Database` element needs the `id` attribute expected by the legacy loader. The CLI loads these exports as saved, with no automatic source conversion.
 
@@ -303,7 +308,7 @@ Obtain the seed from a licensed vendor **Fresh Copy** installation that matches 
 
 The release package checks the producer's checkout qualification separately for each character set. Enabling it requires the approved seed fingerprints and a connected qualification receipt bound to the exact packaged CLI, managed helper, component and provider. The producer must attest to Source-free setup, restart, branch and saved-edit round trips, a no-op, isolation and refusal of an unsupported change. Passing offline package checks does not substitute for those connected runs.
 
-`config` accepts a private connection reference such as `{ "connection": "demo", "workspaceRoots": ["C:/repos/example"] }`, installation-only settings with inferred defaults, or the existing fully resolved settings. Native operations require a configured connection. Service setup is noninteractive; `{ "command": "cli", "operation": "init", "argv": ["--profile", "demo"], "cwd": "C:/repos/example" }` initializes a project without opening the database. Events are `{id,event:"output",text}` and `{id,event:"result",result}`. Build/test results include `code`, `passed`, `cancelled`, `report`, diagnostics and test outcomes. Commands: `doctor`, `status`, `build`, `test`, `workspace.run`, `tests.list`, `source.search`, `inspect.catalog`, `inspect.instances`, `inspect.object`, `inspect.collection`, `inspect.release`, `inspect.close`, `disconnect`, `cancel`, `shutdown`.
+`config` accepts a private connection reference such as `{ "connection": "demo", "workspaceRoots": ["C:/repos/example"] }`, installation-only settings with inferred defaults, or the existing fully resolved settings. Native operations require a configured connection. Service setup is noninteractive; `{ "command": "cli", "operation": "init", "argv": ["--profile", "demo"], "cwd": "C:/repos/example" }` initializes a project without opening the database. Events are `{id,event:"output",text}` and `{id,event:"result",result}`. Build/test results include `code`, `passed`, `cancelled`, `report`, diagnostics and test outcomes. Commands: `doctor`, `status`, `build`, `test`, `workspace.run`, `tests.list`, `source.search`, `inspect.catalog`, `inspect.hierarchy`, `inspect.instances`, `inspect.object`, `inspect.collection`, `inspect.release`, `inspect.close`, `disconnect`, `cancel`, `shutdown`.
 
 Inspection sessions bind target/configuration identity. Close an old session before changing target; object identities and cursors never transfer between Source and Working. Client transport loss cancels its active jobs and closes its owned helper/inspection sessions. Successful idle compile/test state can remain warm in the broker.
 

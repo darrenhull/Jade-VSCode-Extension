@@ -13,7 +13,7 @@ function registerJoxWorkspace(vscode, context, options) {
   const classWorkspaces = require('./native-class-workspaces').registerNativeClassWorkspaces(vscode, context, workspace, {
     back: row => row.saved ? vscode.commands.executeCommand('jadeNative.classes.focus') : classCatalogue.show(),
     instances: row => options.instances?.(row),
-    editWithCopilot: editor => copilot.edit(editor)
+    suggestWithCopilot: request => copilot.suggest(request)
   });
   const classView = registerNativeSourceExplorer(vscode, context, workspace, classWorkspaces);
   const classCatalogue = require('./native-source-catalogue').registerNativeSourceCatalogue(vscode, context, workspace, classWorkspaces);

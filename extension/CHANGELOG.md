@@ -1,3 +1,10 @@
+# 0.23.21-alpha.25 - Edit saved Jade methods inline
+
+- Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.
+- Open Scratch Pad from Jade Tools.
+- Browse or refresh Testing without starting a source cache rebuild. Running tests can prepare the selected project.
+- Bundle the published Jade CLI 0.11.17.
+
 # 0.23.21-alpha.24 - Edit Working class members in VS Code
 
 - Open the selected saved JOX declaration in the normal VS Code editor. Use installed inline suggestions or choose Edit with Copilot to start inline chat without submitting a prompt.

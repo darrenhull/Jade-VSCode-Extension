@@ -41,14 +41,14 @@
       "JoxManagedValidity_tests"
     ],
     "sourceRuntime": {
-      "model": "sdk-build-controls",
-      "policySha256": "b0707e168df45a86bda708c368f060dbd313de95866ebbe34c5a6e28dcfe6315",
-      "connectedTested": false,
+      "packagedCliSha256": "3e49ee41efe035c432dddcfa1083308a3d11c1a6e70a5190cf9135c5dfb1fb95",
       "controls": [
         "JoxManagedActivation_tests",
         "JoxManagedValidity_tests"
       ],
-      "packagedCliSha256": "cfe247925e031ff6bb4e787b52784a9ba991ad9f39eb174b9b29dbd3ed4ed76a"
+      "connectedTested": false,
+      "policySha256": "fafe380920b5031679867dd4cf4648dee12e75c6038e9f4128a73052bb1b2b1c",
+      "model": "sdk-build-controls"
     }
   },
   "debuggerProof": {

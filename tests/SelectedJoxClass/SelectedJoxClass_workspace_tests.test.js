@@ -17,7 +17,7 @@ test('opens a selected Working class on its raw saved file with members and sour
   const file = file => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href });
   const folder = { uri: file(root), name: 'test-project' };
   const project = { folder, provider: { config: {}, root, binding() { assert.fail('Selected Working source prepared the native catalogue'); } } };
-  const doc = (filename, text) => ({ uri: file(filename), isDirty: false, getText: () => text, positionAt: offset => offset });
+  const doc = (filename, text) => ({ uri: file(filename), text, version: 1, isDirty: false, getText() { return this.text; }, positionAt: offset => offset });
   const document = doc(filename, text), documents = new Map([[filename, document]]);
   const replies = [], calls = [], watchers = new Map();
   let provider, dispatch, shown, saved;
@@ -27,6 +27,10 @@ test('opens a selected Working class on its raw saved file with members and sour
   const vscode = {
     Uri: { file, joinPath: (uri, ...segments) => file(path.join(uri.fsPath, ...segments)) },
     workspace: { getWorkspaceFolder: () => folder, openTextDocument: async uri => documents.get(uri.fsPath),
+      applyEdit: async ({ range, text }) => {
+        document.text = document.text.slice(0, range.start) + text + document.text.slice(range.end);
+        document.version++; document.isDirty = true; return true;
+      },
       onDidSaveTextDocument(fn) { saved=fn; return {dispose() {}}; },
       createFileSystemWatcher({base, pattern}) {
         const file=path.join(base,pattern), events={};
@@ -41,12 +45,19 @@ test('opens a selected Working class on its raw saved file with members and sour
     RelativePattern: class { constructor(base, pattern) { Object.assign(this,{base,pattern}); } },
     Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
     Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    EndOfLine: { CRLF: 2 },
+    WorkspaceEdit: class { replace(_uri, range, text) { Object.assign(this, { range, text }); } },
+    CancellationTokenSource: class {
+      token = { isCancellationRequested: false };
+      cancel() { this.token.isCancellationRequested = true; }
+      dispose() {}
+    },
     ViewColumn: { Beside: 2 },
   };
   const context = { subscriptions: [], extensionUri: folder.uri };
   const workspace = { project: () => project, recover() { assert.fail('Selected JOX called native recovery'); } };
   const classWorkspaces = registerNativeClassWorkspaces(vscode, context, workspace,
-    { editWithCopilot: editor => copilot.push(editor) });
+    { suggestWithCopilot: async request => { copilot.push(request); return 'run(); // Copilot'; } });
   const opened = await classWorkspaces.openWorkingClass(project, { schema: 'Ledger', name: 'Widget' });
   assert.equal(opened.uri, file(filename).toString());
   assert.equal(calls[0][1].fsPath, filename);
@@ -56,36 +67,34 @@ test('opens a selected Working class on its raw saved file with members and sour
   const method = snapshot.groups[1].items[0];
   assert.equal(method.editableSource, true);
   await dispatch({ command: 'select', id: method.id });
-  assert.equal(shown?.document, document);
-  assert.equal(shown.selection.start, text.indexOf('run();'));
-  const preview = replies.findLast(reply => reply.command === 'editorSnapshot');
-  assert.equal(preview.snapshot.text, 'run();');
-  assert.equal(preview.snapshot.readOnly, true);
-  assert.equal(preview.snapshot.editorMode, 'native');
-  assert.equal(preview.snapshot.canEditWithCopilot, true);
+  assert.equal(shown, undefined, 'Selecting a member opened a separate editor');
+  const preview = replies.findLast(reply => reply.command === 'editorSnapshot').snapshot;
+  assert.equal(preview.text, 'run();');
+  assert.equal(preview.readOnly, false);
+  assert.equal(preview.canEditWithCopilot, true);
+  assert.equal(copilot.length, 0);
+  await dispatch({ command: 'copilotPrompt', prompt: 'Add a comment' });
+  assert.equal(copilot[0].text, 'run();');
+  assert.equal(document.getText(), text, 'Unapproved Copilot suggestion changed source');
+  assert.equal(replies.at(-1).text, 'run(); // Copilot');
+  await dispatch({ command: 'editorEdit', edit: { ...preview, start: 6, end: 6, text: ' // <&>' } });
+  assert.match(document.text, /run\(\); \/\/ &lt;&amp;&gt;/);
+  assert.match(document.text, /<Constant name="Example"><source>23<\/source>/);
+  await dispatch({ command: 'copilotApply' });
+  assert.match(replies.at(-1).error, /changed/);
+  await dispatch({ command: 'copilotPrompt', prompt: 'Rewrite that comment' });
+  await dispatch({ command: 'copilotApply' });
+  assert.match(document.text, /run\(\); \/\/ Copilot/);
+  document.text = text;
+  document.version++;
+  document.isDirty = false;
   vscode.window.activeTextEditor = {document, viewColumn:3};
   vscode.window.visibleTextEditors = [vscode.window.activeTextEditor];
-  await dispatch({ command: 'editWithCopilot', uri: 'file:///irrelevant.jox' });
-  assert.equal(copilot.length, 1);
-  assert.equal(shown.viewColumn, 3);
   await dispatch({ command: 'openOriginal' });
   assert.equal(shown.viewColumn, 3);
+  assert.equal(shown.selection.start, text.indexOf('run();'));
   delete vscode.window.activeTextEditor;
   delete vscode.window.visibleTextEditors;
-  assert.equal(copilot[0].document, document);
-  assert.equal(copilot[0].selection.end, text.indexOf('run();') + 'run();'.length);
-  const draft = doc(filename, text.replace('run();', 'run(); // unsaved'));
-  draft.isDirty = true;
-  documents.set(filename, draft);
-  await dispatch({ command: 'editWithCopilot' });
-  assert.equal(copilot.length, 1);
-  assert.match(replies.at(-1).message, /unsaved|saved source position/i);
-  await dispatch({ command: 'openOriginal' });
-  assert.equal(shown.document, draft);
-  assert.equal(shown.selection, undefined);
-  documents.set(filename, document);
-  await dispatch({ command: 'openOriginal' });
-  assert.equal(shown.selection.start, text.indexOf('run();'));
   assert.equal(classWorkspaces.activeDocument(), document);
 
   const child = path.join(root, 'schemas', 'Ledger', 'types', 'App.jox');
@@ -130,16 +139,16 @@ test('opens a selected Working class on its raw saved file with members and sour
   assert.equal(declaration.canOpenDeclaring, undefined);
   assert.equal(declaration.canEditWithCopilot, undefined);
   assert.match(declaration.reason, /Working database/);
-  await dispatch({ command: 'editWithCopilot' });
-  assert.equal(copilot.length, 1);
+  await dispatch({ command: 'copilotPrompt', prompt: 'This source is not editable' });
+  assert.equal(copilot.length, 2);
   const inheritedMethod = inherited.groups[1].items[0];
   assert.equal(inheritedMethod.declaringClass, 'Widget');
   assert.equal(inheritedMethod.inherited, true);
   shown = undefined;
   await dispatch({ command: 'select', id: inheritedMethod.id });
   assert.equal(shown, undefined);
-  await dispatch({ command: 'editWithCopilot' });
-  assert.equal(copilot.length, 1);
+  await dispatch({ command: 'copilotPrompt', prompt: 'This source is not editable' });
+  assert.equal(copilot.length, 2);
   await dispatch({ command: 'openOriginal' });
   assert.equal(shown.document, document);
   assert.equal(shown.selection.start, text.indexOf('run();'));
@@ -217,11 +226,13 @@ test('opens a selected Working class on its raw saved file with members and sour
   const aliasedMethod = aliasView.groups[0].items[0];
   assert.equal(aliasedMethod.editableSource,true);
   await dispatch({command:'select',id:aliasedMethod.id});
+  assert.equal(replies.findLast(reply=>reply.command==='editorSnapshot').snapshot.readOnly,false);
+  await dispatch({command:'openOriginal'});
   assert.equal(shown.document,declaringDocument);
   assert.equal(shown.selection.start,aliasText.indexOf('testPayment();'));
   assert.ok(watchers.has(actual));
-  await dispatch({command:'editWithCopilot'});
-  assert.equal(copilot.at(-1).document,declaringDocument);
+  await dispatch({command:'copilotPrompt',prompt:'Update the declaration'});
+  assert.equal(copilot.at(-1).text,'testPayment();');
   assert.deepEqual(aliasCalls,['7.1']);
 
   await fs.unlink(actual);

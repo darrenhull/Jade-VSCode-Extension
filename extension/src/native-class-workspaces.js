@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { createClassWorkspaces } = require('./class-workspace');
-const { createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
+const { parseClass, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
 const { loadWorkingClassHierarchy, loadWorkingDeclaringIdentity } = require('./working-class-hierarchy');
 const MAX_CACHED_CLASSES = 24, MAX_CACHED_BYTES = 64 * 1024 * 1024;
 const groupNames = { property: 'Properties', reference: 'References', method: 'Methods', typeMethod: 'Type methods', constant: 'Constants', key: 'Collection keys', base: 'Inheritance' };
@@ -264,7 +264,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     trimSavedRows();
     return { items: result.items, total: result.total, offset, limit, nextOffset: result.hasMore ? offset + limit : null };
   }
-  const originalSaved = async (row, id, { requireSelection = false, isCurrent = () => true } = {}) => {
+  const originalSaved = async (row, id, { isCurrent = () => true } = {}) => {
     const snapshot = await loadSaved(row.project, row.saved.snapshot, row.saved.cache);
     if (row.file !== vscode.Uri.file(snapshot.file).toString()) throw Error('The saved JOX source moved. Reopen the class from Object Explorer.');
     let origin = snapshot, member = id ? snapshot.members.find(value => value.id === id) : snapshot;
@@ -281,8 +281,6 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     const sameSource = exactText || normalizeLineEndings(text) === normalizeLineEndings(origin.text);
     if (!sameSource && !document.isDirty)
       throw Error('VS Code decoded the saved JOX differently. Open it with its source encoding.');
-    if (!sameSource && requireSelection)
-      throw Error('The JOX editor has unsaved changes. Edit with Copilot directly in that editor, or save and retry the member action.');
     let selection;
     if (sameSource) {
       const position = offset => exactText ? document.positionAt(offset) : savedSourcePosition(vscode, origin.text, offset);
@@ -322,6 +320,51 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       if (!selected) throw Error('The saved JOX class could not be resolved by the native source provider.');
       return vscode.commands.executeCommand(command, selected, methods);
     };
+    let parsedVersion, parsed, activeEdit, recentEdit;
+    function liveMember(id) {
+      if (recentEdit?.version === document.version && recentEdit.member.id === id) return recentEdit.member;
+      if (parsedVersion !== document.version) {
+        parsedVersion = document.version;
+        parsed = undefined;
+        const text = document.getText();
+        const saved = row.saved.snapshot;
+        if (text.length <= 32 * 1024 * 1024) {
+          try { parsed = parseClass(text, saved.file, saved, saved.directory); }
+          catch { /* The Original Source editor may have incomplete XML. */ }
+        }
+      }
+      return parsed?.members.find(value => value.id === id);
+    }
+    async function editMember(member, edit, isCurrent) {
+      const live = liveMember(member.id);
+      if (!isCurrent() || document.version !== edit.version || !live?.sourceStyle ||
+          !['method', 'typeMethod'].includes(live.kind) || edit.owner !== live.owner ||
+          edit.member !== live.name || edit.kind !== live.kind)
+        throw Error('The selected member or source changed. Your draft was retained.');
+      const { start, end, text } = edit;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
+          end > live.text.length || typeof text !== 'string')
+        throw Error('The member edit is outside the active source range.');
+      const next = live.text.slice(0, start) + text + live.text.slice(end);
+      if (next.length > 262144 || /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/u.test(next))
+        throw Error('The replacement is too large or contains characters JOX cannot store.');
+      const endings = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+      const source = next.replace(/\r\n|\r|\n/g, endings);
+      const replacement = live.sourceStyle === 'cdata' && !source.includes(']]>') ? '<![CDATA[' + source + ']]>' :
+        source.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      const change = new vscode.WorkspaceEdit();
+      change.replace(document.uri, new vscode.Range(document.positionAt(live.sourceStart), document.positionAt(live.sourceEnd)), replacement);
+      if (activeEdit) throw Error('A member edit is still being applied.');
+      const pending = { version: document.version, offset: live.sourceStart, length: live.sourceEnd - live.sourceStart, replacement };
+      activeEdit = pending;
+      try {
+        if (!await vscode.workspace.applyEdit(change)) throw Error('VS Code could not apply the member edit.');
+        if (document.version === pending.version + 1)
+          recentEdit = { version: document.version, member: { ...live, text: source,
+            sourceStyle: replacement.startsWith('<![CDATA[') ? 'cdata' : 'escaped', sourceEnd: live.sourceStart + replacement.length } };
+        return memberPreview(member.id);
+      } finally { activeEdit = undefined; }
+    }
     const memberPreview = id => {
       const entries = inheritedDeclarations(row.saved.snapshot, row.saved.visibleAncestors || []);
       const entry = entries.find(value => value.member.id === id);
@@ -331,15 +374,17 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
         return { available: true, readOnly: true, owner: selected.owner, member: selected.name, kind: selected.kind,
           text: selected.name + ' · ' + selected.detail,
           reason: 'Read-only declaration from Working database. No saved JOX source is available.' };
-      return { available: true, readOnly: true, owner: selected.owner, member: selected.name, kind: selected.kind,
-        text: selected.text.slice(0, 65536),
+      const live = selected.inherited ? undefined : liveMember(id);
+      const inline = live?.sourceStyle && ['method', 'typeMethod'].includes(live.kind) && live.text.length <= 262144;
+      return { available: true, readOnly: !inline, owner: selected.owner, member: selected.name, kind: selected.kind,
+        text: inline ? live.text : selected.text.slice(0, 65536),
+        lineEnding: document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n',
         ...(selected.inherited ? {
           canOpenDeclaring: true,
           reason: 'Saved inherited source. Open the declaring class to edit it.',
         } : {
-          editorMode: 'native',
-          canEditWithCopilot: typeof options.editWithCopilot === 'function',
-          ...(document.isDirty ? { reason: 'The editor has unsaved changes. Class Workspace lists saved declarations.' } : {}),
+          canEditWithCopilot: !!inline && typeof options.suggestWithCopilot === 'function',
+          ...(!inline ? { reason: 'Open Original Source to edit this declaration.' } : {}),
         }),
         uri: vscode.Uri.file(entry.origin.file).toString(), version: document.version, dirty: document.isDirty };
     };
@@ -349,16 +394,12 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       initialIncludeInherited: selectedMember?.inherited || Boolean(!row.saved.snapshot.members.length &&
         (row.saved.snapshot.superclass || row.saved.loadHierarchy || workingHierarchy)), services: {
       currentDocument: () => document,
-      async openMember(member, { openNative, isCurrent }) {
-        if (openNative && member.editableSource)
-          await originalSaved(row, member.id, { isCurrent: () => isCurrent() && panel.active });
-        if (isCurrent()) return memberPreview(member.id);
-      },
-      ...(options.editWithCopilot ? { async editWithCopilot(member, { isCurrent }) {
-        const editor = await originalSaved(row, member.id,
-          { requireSelection: true, isCurrent: () => isCurrent() && panel.active });
-        if (editor && isCurrent()) await options.editWithCopilot(editor);
-      } } : {}),
+      openMember: (member, { isCurrent }) => isCurrent() && memberPreview(member.id),
+      editMember,
+      memberPreview: member => memberPreview(member.id),
+      suggestWithCopilot: options.suggestWithCopilot,
+      undo: () => vscode.commands.executeCommand('undo', document.uri),
+      redo: () => vscode.commands.executeCommand('redo', document.uri),
       save: () => document.save(),
       build: () => sourceAction('jadeNative.compileClass'),
       runTests: () => sourceAction('jadeNative.runLocalTests'),
@@ -391,8 +432,12 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     const saved = vscode.workspace.onDidSaveTextDocument?.(changed => {
       if (changed.uri.scheme === 'file' && row.saved.watchers.has(changed.uri.fsPath)) return changeSaved(row);
     });
-    const edited = vscode.workspace.onDidChangeTextDocument?.(({ document: changed }) => {
+    const edited = vscode.workspace.onDidChangeTextDocument?.(({ document: changed, contentChanges }) => {
       if (changed.uri.toString() !== uri || disposed) return;
+      if (activeEdit && changed.version === activeEdit.version + 1 && contentChanges?.length === 1) {
+        const [{ rangeOffset, rangeLength, text }] = contentChanges;
+        if (rangeOffset === activeEdit.offset && rangeLength === activeEdit.length && text === activeEdit.replacement) return;
+      }
       const id = view.state().selectedId, preview = id && memberPreview(id);
       if (preview) return view.updateDocument(preview, id);
     });

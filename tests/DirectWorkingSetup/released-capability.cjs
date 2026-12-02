@@ -35,7 +35,7 @@ async function releasedCapability(){
   const packet=result.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line)).find(row=>row.event==='result'&&row.id===1);
   assert.equal(packet?.result.passed,true);assert.equal(packet.result.sdkVersion,JSON.parse(fs.readFileSync(path.resolve(__dirname,'../../packages/jade-cli-pin.json'),'utf8')).version);
   capability=packet.result.capabilities.sourceSemantic.providers.find(row=>row.id==='jox');
-  assert.equal(capability.checkoutInitialization,false);assert.equal(capability.initialization,true);assert.equal(capability.sync,true);assert.equal(capability.reviewedWorkingSync,true);
+  assert.equal(capability.checkoutInitialization,false);assert.equal(capability.initialization,true);assert.equal(capability.sync,false);assert.equal(capability.stockJadeGitSetup,true);assert.equal(capability.reviewedWorkingSync,true);
  }catch(error){primary=error;}
  await cleanupCapabilityFixture(root,executable,primary,{notStarted});return capability;
 }

@@ -4,7 +4,7 @@ const {diagnosticLines,diagnosticLocation}=require('./compiler-diagnostic-presen
 function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnostic = () => {} } = {}) {
   if (!vscode.tests) return {};
   const controller = vscode.tests.createTestController('jadeNative.tests', 'Jade Local Tests');
-  const details = new WeakMap();
+  const details = new WeakMap(), cold = new WeakMap(), bindings = new WeakMap();
   const output = vscode.window.createOutputChannel('Jade Tests');
   context.subscriptions.push(controller, output);
   const openFolderIds = () => new Set(workspace.folders().map(folder => folder.uri.toString()));
@@ -17,49 +17,62 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     root?.children.forEach(item => details.delete(item));
     controller.items.delete(id);
   }));
-  let discovering;
-  async function discover({ project: selectedProject, prepare = true } = {}) {
-    if (discovering) return discovering;
-    discovering = (async () => {
-      const roots = [], bindings = new Map();
-      const folders = workspace.folders();
-      for (const folder of selectedProject ? folders.filter(folder => folder.uri.toString() === selectedProject.folder.uri.toString()) : folders) {
-        const selected = workspace.project(folder);
-        const project = prepare || selected.semanticPreparation ? await workspace.ensurePrepared(folder) : selected;
-        if (!project.provider.snapshot) continue;
-        const root = controller.createTestItem(folder.uri.toString(), folder.name);
-        roots.push(root);
-        bindings.set(root, {project,snapshot:project.provider.snapshot});
-        let offset = 0;
-        do {
-          const page = await project.provider.query({ kind: 'test', offset, limit: 100 });
-          for (const entity of page.items) {
-            if (!entity.testIdentity?.schema || !entity.testIdentity.class || !entity.testIdentity.method)
-              throw Error('The native source provider returned an incomplete test identity.');
-            const item = controller.createTestItem(JSON.stringify([folder.uri.toString(), entity.id]), entity.qualifiedName
-              ? [entity.qualifiedName.schema, entity.qualifiedName.type, entity.qualifiedName.member].filter(Boolean).join('::') : entity.name);
-            details.set(item, { project, entity });
-            root.children.add(item);
-          }
-          offset = page.nextOffset;
-        } while (offset !== null);
+  async function discover({ project: selectedProject, prepare = true, reload = true, token } = {}) {
+    const roots = [];
+    const folders = workspace.folders();
+    for (const folder of selectedProject ? folders.filter(folder => folder.uri.toString() === selectedProject.folder.uri.toString()) : folders) {
+      const selected = workspace.project(folder);
+      if (selectedProject && selected !== selectedProject || token?.isCancellationRequested) continue;
+      const project = prepare ? await workspace.ensurePrepared(folder, token) : selected;
+      const snapshot = project.provider.snapshot;
+      const existing = controller.items.get(folder.uri.toString());
+      const bound = bindings.get(existing);
+      if (!reload && bound?.project === project && bound.snapshot === snapshot) {
+        roots.push(existing);
+        continue;
       }
-      const open = openFolderIds(), current = roots.filter(root => {
-        const {project,snapshot} = bindings.get(root);
-        return open.has(root.id) && workspace.project(project.folder) === project && project.provider.snapshot === snapshot;
-      });
-      if (selectedProject) current.forEach(root => controller.items.add(root)); else controller.items.replace(current);
-    })();
-    try { return await discovering; } finally { discovering = undefined; }
+      const root = controller.createTestItem(folder.uri.toString(), folder.name);
+      roots.push(root);
+      bindings.set(root, {project,snapshot});
+      if (!snapshot || project.semanticPreparation) {
+        root.description = 'Run to discover saved tests';
+        cold.set(root, project);
+        continue;
+      }
+      let offset = 0;
+      do {
+        const page = await project.provider.query({ kind: 'test', offset, limit: 100 });
+        for (const entity of page.items) {
+          if (!entity.testIdentity?.schema || !entity.testIdentity.class || !entity.testIdentity.method)
+            throw Error('The native source provider returned an incomplete test identity.');
+          const item = controller.createTestItem(JSON.stringify([folder.uri.toString(), entity.id]), entity.qualifiedName
+            ? [entity.qualifiedName.schema, entity.qualifiedName.type, entity.qualifiedName.member].filter(Boolean).join('::') : entity.name);
+          details.set(item, { project, entity });
+          root.children.add(item);
+        }
+        offset = page.nextOffset;
+      } while (offset !== null);
+    }
+    const open = openFolderIds(), current = roots.filter(root => {
+      const {project,snapshot} = bindings.get(root);
+      return open.has(root.id) && workspace.project(project.folder) === project && project.provider.snapshot === snapshot;
+    });
+    if (selectedProject) current.forEach(root => controller.items.add(root)); else controller.items.replace(current);
+    return current[0];
   }
   let refreshing = Promise.resolve();
   const refreshProject = project => {
-    const operation = refreshing.then(async () => { if (discovering) await discovering; return discover({ project, prepare: false }); });
+    const operation = refreshing.then(() => discover({ project, prepare: false }));
     refreshing = operation.catch(() => {});
     return operation;
   };
-  controller.resolveHandler = discover;
-  controller.refreshHandler = discover;
+  const refreshCached = () => discover({ prepare: false });
+  controller.resolveHandler = item => {
+    if (!item) return discover({ prepare: false, reload: false });
+    const project = bindings.get(item)?.project;
+    if (project) return discover({ project, prepare: false, reload: false });
+  };
+  controller.refreshHandler = refreshCached;
   const leaves = request => {
     const selected = new Map(), excluded = new Set((request.exclude || []).map(item => item.id));
     const open = openFolderIds();
@@ -84,7 +97,24 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
         for(const line of diagnosticLines(entry)){run.appendOutput(line+'\r\n');output.appendLine(line);}
       }
     };
-    const selected = leaves(request);
+    const requested = request.include ? [...request.include] : [];
+    if (!request.include) controller.items.forEach(item => requested.push(item));
+    const active = openFolderIds(), excluded = new Set((request.exclude || []).map(item => item.id));
+    const resolved = [];
+    for (const item of requested) {
+      if (excluded.has(item.id)) continue;
+      const project = cold.get(item);
+      if (!project) { resolved.push(item); continue; }
+      if (!active.has(item.id) || token?.isCancellationRequested) continue;
+      try {
+        const root = await discover({ project, token });
+        if (root && !cold.has(root)) resolved.push(root);
+      } catch (error) {
+        if (token?.isCancellationRequested) run.skipped(item);
+        else run.errored(item, new vscode.TestMessage(error.message));
+      }
+    }
+    const selected = leaves({ ...request, include: resolved });
     let lastResult;
     selected.forEach(item => run.enqueued(item));
     const groups = new Map();
@@ -151,7 +181,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     return lastResult;
   }
   controller.createRunProfile('Run Jade tests locally', vscode.TestRunProfileKind.Run, run, true);
-  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', discover));
+  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', refreshCached));
   const runFile = async (uri, methods) => {
     const { project, document } = workspace.record(uri);
     const matching = () => {
@@ -164,7 +194,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
       return selected;
     };
     let selected = matching();
-    if (!selected.length) { await discover(); selected = matching(); }
+    if (!selected.length) { await discover({ project }); selected = matching(); }
     if (!selected.length) throw Error('No runnable native tests were found for the selected source.');
     return run({ include: selected });
   };

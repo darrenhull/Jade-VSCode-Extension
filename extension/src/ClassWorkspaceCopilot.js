@@ -5,25 +5,31 @@ class ClassWorkspaceCopilot {
     this.vscode = vscode;
   }
 
-  async edit(editor) {
-    const { commands, window } = this.vscode;
-    const document = editor?.document;
-    const uri = document?.uri;
-    if (uri?.scheme !== 'file' || !/\.jox$/i.test(uri.fsPath))
-      throw Error('Open saved JOX in the VS Code editor before starting inline chat.');
-    const version = document.version, selection = editor.selection;
-    const available = await commands.getCommands(true);
-    if (window.activeTextEditor !== editor)
-      throw Error('Editor focus changed. Select Edit with Copilot again to use this member.');
-    if (editor.document !== document || document.version !== version || (selection && !selection.isEqual(editor.selection)))
-      throw Error('Source or selection changed. Select Edit with Copilot again to use this member.');
-    if (!available.includes('inlineChat.start')) {
-      await window.showInformationMessage('Inline chat is unavailable. Enable GitHub Copilot Chat and sign in to use Edit with Copilot.');
-      return { opened: false };
+  async suggest({ text, prompt, token, isCurrent }) {
+    const { lm, LanguageModelChatMessage } = this.vscode;
+    const [model] = await lm?.selectChatModels({ vendor: 'copilot' }) || [];
+    if (!model || !LanguageModelChatMessage)
+      throw Error('Copilot is unavailable. Enable GitHub Copilot Chat and sign in.');
+    if (token.isCancellationRequested || !isCurrent()) return;
+    const messages = [
+      LanguageModelChatMessage.User('Edit only the supplied Jade method according to the request. Return the complete replacement method source as plain text, without explanation or Markdown. Preserve the method signature and identity.'),
+      LanguageModelChatMessage.User(JSON.stringify({ request: prompt, source: text })),
+    ];
+    if (model.countTokens && await model.countTokens(messages[1], token) >= model.maxInputTokens - 512)
+      throw Error('The selected method is too large for this Copilot model.');
+    if (token.isCancellationRequested || !isCurrent()) return;
+    const response = await model.sendRequest(messages, {}, token);
+    let replacement = '';
+    for await (const chunk of response.text) {
+      if (token.isCancellationRequested || !isCurrent()) return;
+      replacement += chunk;
+      if (replacement.length > 262144) throw Error('Copilot returned a replacement that is too large.');
     }
-    await commands.executeCommand('inlineChat.start', { autoSend: false });
-    return { opened: true };
+    replacement = replacement.replace(/^\s*```[^\r\n]*\r?\n([\s\S]*?)\r?\n```\s*$/u, '$1');
+    if (!replacement.trim()) throw Error('Copilot returned an empty suggestion.');
+    return replacement;
   }
+
 }
 
 module.exports = { ClassWorkspaceCopilot };
