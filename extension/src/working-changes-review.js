@@ -13,21 +13,23 @@ function workingChangesProposal(result) {
       !identity(report.workingIdentity) || !identity(report.savedCheckoutIdentity)) return;
   const paths = report.blockingPaths, count = report.blockingPathCount, omitted = report.omittedBlockingPathCount;
   if (!Array.isArray(paths) || paths.length > 8 || !paths.every(displayPath) || !Number.isSafeInteger(count) ||
-      count < 1 || !Number.isSafeInteger(omitted) || omitted < 0 || count !== paths.length + omitted || paths.length === 0) return;
+      count < 0 || !Number.isSafeInteger(omitted) || omitted < 0 || count !== paths.length + omitted ||
+      count > 0 && paths.length === 0) return;
   return { paths, count, omitted, workingIdentity: report.workingIdentity, savedCheckoutIdentity: report.savedCheckoutIdentity };
 }
 
 async function confirmWorkingChanges(vscode, proposal, { run = true } = {}) {
   const { paths, omitted, count } = proposal;
   const action = run ? 'Apply Working Changes & Run' : 'Apply Working Changes';
-  const detail = [
-    run ? 'Apply the saved changes to the configured Working database, then run the original selection.'
-      : 'Apply the saved changes to the configured Working database.',
-    count + (count === 1 ? ' changed path' : ' changed paths'),
-    ...paths,
+  const revisionOnly = count === 0;
+  const title = revisionOnly ? 'Working is behind the saved checkout revision.' : 'Saved Jade changes are waiting to be applied to Working.';
+  const operation = revisionOnly ? 'Synchronize the checkout revision in Working' : 'Apply the saved changes to the configured Working database';
+  const changes = revisionOnly ? ['No saved Jade files differ.'] : [
+    count + (count === 1 ? ' changed path' : ' changed paths'), ...paths,
     ...(omitted ? [omitted + (omitted === 1 ? ' additional path omitted' : ' additional paths omitted')] : [])
-  ].join('\n');
-  return await vscode.window.showWarningMessage('Saved Jade changes are waiting to be applied to Working.', { modal: true, detail }, action) === action;
+  ];
+  const detail = [operation + (run ? ', then run the original selection.' : '.'), ...changes].join('\n');
+  return await vscode.window.showWarningMessage(title, { modal: true, detail }, action) === action;
 }
 
 async function withApprovedWorkingChanges(result, { token, review, validate, retry }) {
