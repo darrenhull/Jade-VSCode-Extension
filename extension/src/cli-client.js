@@ -45,7 +45,8 @@ class CliWorkingSession{
     let newline;
     while((newline=client.buffer.indexOf('\n'))>=0){const line=client.buffer.slice(0,newline).trim();client.buffer=client.buffer.slice(newline+1);if(!line)continue;const packet=JSON.parse(line),request=this.pending.get(packet.id);if(!request||request.client!==client)continue;
      if(packet.event==='output')request.output?.(packet.text||'');
-     else if(typeof packet.event==='string'&&packet.event.startsWith('source.'))request.events?.(packet);
+     else if(typeof packet.event==='string'&&(packet.event.startsWith('source.')||
+      request.command==='test'&&packet.event==='test.schemaCompleted'))request.events?.(packet);
      else if(packet.event==='result'){this.pending.delete(packet.id);request.resolve(packet.result);}
     }
    }catch(error){fail(Error('Invalid Jade CLI response: '+error.message));child.kill();}
