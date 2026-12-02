@@ -212,7 +212,10 @@ function activate(context) {
   let configFor = folder => ({sourceFormat:'jox',...Object.fromEntries(Object.entries(explicitDefaults(folder.uri)).map(([key,value])=>[key,expand(value,folder,folder.uri)]))});
   const inspectionConfigFor = folder => require('./inspection-config').inspectionConfiguration(nativeTests,folder.uri.fsPath,configFor(folder));
   let objectExplorer;
-  const source = require('./register-jox-workspace').registerJoxWorkspace(vscode,context,{client:nativeTests,configFor,instances:row=>objectExplorer?.browseInstances(row)});
+  const source = require('./register-jox-workspace').registerJoxWorkspace(vscode,context,{
+    client:nativeTests,configFor,instances:row=>objectExplorer?.browseInstances(row),
+    workingSchemaChoices:folder=>objectExplorer?.workingSchemaChoices(folder)
+  });
   objectExplorer = require('./object-explorer').registerObjectExplorer(vscode,context,{
     client:nativeTests,isBusy:()=>source.workspace.executing,
     config:(_document,folder)=>{
@@ -233,6 +236,7 @@ function activate(context) {
   void setup.onboarding.resume().catch(error=>vscode.window.showErrorMessage(error.message));
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.discover',detectSettingsCommand));
   const tools=require('./jox-tools').registerJoxTools(vscode,context);
+  context.subscriptions.push(objectExplorer.watchInspectionView(tools.view));
   return {...source,objectExplorer,setup,tools};
 }
 

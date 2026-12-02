@@ -25,7 +25,9 @@ function registerObjectExplorer(vscode, context, services) {
     classOffsets = new Map(),
     catalogClassPages = new Map(),
     workingReadPages = new WeakMap(),
-    schemaNodes = new Map();
+    schemaNodes = new Map(),
+    visibleInspectionViews = new Set(),
+    automaticAttempts = new Set();
   let catalog,
     classBrowser,
     classCatalogue,
@@ -45,6 +47,9 @@ function registerObjectExplorer(vscode, context, services) {
     pendingUnpinnedRead,
     inspectionScope,
     connectionOperation,
+    automaticPending,
+    automaticDisabled = false,
+    automaticError,
     browseVersion = 0,
     inspectionTransitions = Promise.resolve();
   // Target, project and connection changes share one lane; callers retain request ownership across awaits.
@@ -140,14 +145,15 @@ function registerObjectExplorer(vscode, context, services) {
       const ownsSignOn = () => generation === session.generation && selection === session.target &&
         operation === connectionOperation && !disposed && !operation?.controller.signal.aborted;
       if (services.isBusy()) throw Error('Another Jade operation is running. Wait for it to finish before connecting Object Explorer.');
-      const config = await configuration();
+      const config = operation?.automatic?.config || await configuration();
       if (!ownsSignOn()) throw Error('Inspection connection was cancelled.');
       if (services.isBusy()) throw Error('Another Jade operation started while selecting database settings.');
       if (operation) operation.config = config;
       const identity = inspectionIdentity(config);
-      let authentication = operation?.forceSignIn ? undefined : await readInspectionCredentials(context.secrets, identity.secretKey);
+      let authentication = operation?.automatic ? operation.automatic.authentication :
+        operation?.forceSignIn ? undefined : await readInspectionCredentials(context.secrets, identity.secretKey);
       const enteredCredentials = authentication === undefined;
-      if (operation) operation.usedSavedSignIn = !enteredCredentials;
+      if (operation) operation.usedSavedSignIn = !operation.automatic && !enteredCredentials;
       if (authentication === undefined) {
         operation?.report('Inspection sign-on — enter application inspection credentials or leave the user name empty…');
         authentication = await inspectionCredentials(generation, selection);
@@ -235,7 +241,7 @@ function registerObjectExplorer(vscode, context, services) {
       "\n" +
       (session.client
         ? "Connected. Compatible tools reuse the native connection."
-        : "Disconnected");
+        : "Disconnected" + (automaticError ? "\n" + automaticError : ""));
   }
   function invalidate() {
     catalogVersion++;
@@ -375,7 +381,7 @@ function registerObjectExplorer(vscode, context, services) {
     }
   });
   session.on("invalidated", invalidate);
-  function connect({ forceSignIn = false } = {}) {
+  function connect({ forceSignIn = false, automatic } = {}) {
     if (connectionOperation) return connectionOperation.promise;
     const operation = {
       controller: new AbortController(),
@@ -383,17 +389,15 @@ function registerObjectExplorer(vscode, context, services) {
       target: session.target,
       report: () => {},
       forceSignIn,
+      automatic,
     };
+    automaticError = undefined;
     connectionOperation = operation;
     operation.promise = (async () => {
       await vscode.commands.executeCommand('setContext', 'jadeNative.connectingObjects', true);
       refreshDescription();
       events.fire();
-      return vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification,
-        title: 'Connecting to ' + (session.target === 'working' ? 'Working' : 'Source') + ' database',
-        cancellable: true,
-      }, async (progress, cancellation) => {
+      const perform = async (progress, cancellation) => {
         const started = Date.now();
         const elapsed = () => Math.floor((Date.now() - started) / 1000);
         operation.report = text => {
@@ -401,7 +405,7 @@ function registerObjectExplorer(vscode, context, services) {
           const message = String(text).split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
           if (message) {
             operation.message = message.slice(0, 200);
-            progress.report({ message: operation.message + " · elapsed " + elapsed() + " s" });
+            progress?.report({ message: operation.message + " · elapsed " + elapsed() + " s" });
             refreshDescription();
             events.fire();
           }
@@ -410,28 +414,33 @@ function registerObjectExplorer(vscode, context, services) {
         const heartbeat = setInterval(() => {
           if (disposed || connectionOperation !== operation) return;
           const seconds = elapsed();
-          progress.report({ message: (operation.message || 'Waiting for native connection…') + ' · elapsed ' + seconds + ' s' });
+          progress?.report({ message: (operation.message || 'Waiting for native connection…') + ' · elapsed ' + seconds + ' s' });
           if (seconds - lastLogged >= 15) {
             lastLogged = seconds;
             output.appendLine((operation.message || 'Waiting for native connection…') + ' · elapsed ' + seconds + ' s (still waiting; completion is not confirmed).');
           }
         }, 1000);
         heartbeat.unref?.();
-        const subscription = cancellation.onCancellationRequested(() => {
+        const subscription = cancellation?.onCancellationRequested(() => {
           void cancelConnection().catch(error => { if (!disposed) output.appendLine(error.message); });
         });
         try {
           if (operation.controller.signal.aborted) return { cancelled: true };
           operation.report(session.target === 'working'
-            ? 'Preparing Working. First use may require a Source backup and Working restore…'
+            ? automatic ? 'Opening Existing Working read-only…' : 'Preparing Working. First use may require a Source backup and Working restore…'
             : 'Opening the native read-only Source connection…');
           return await connectOnce();
         } catch (error) {
           if (!operation.controller.signal.aborted) throw error;
           if (!disposed) output.appendLine('Inspection cancelled after the native operation finished: ' + error.message);
           return { cancelled: true };
-        } finally { clearInterval(heartbeat); subscription.dispose(); }
-      });
+        } finally { clearInterval(heartbeat); subscription?.dispose(); }
+      };
+      return automatic ? perform() : vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: 'Connecting to ' + (session.target === 'working' ? 'Working' : 'Source') + ' database',
+        cancellable: true,
+      }, perform);
     })().finally(async () => {
       operation.cancellation.dispose();
       if (connectionOperation !== operation) return;
@@ -441,6 +450,66 @@ function registerObjectExplorer(vscode, context, services) {
       events.fire();
     });
     return operation.promise;
+  }
+  function autoConnectWhenVisible() {
+    const version = browseVersion;
+    const eligible = () => !disposed && !automaticDisabled && visibleInspectionViews.size > 0 &&
+      browseVersion === version && session.target === 'working' && !services.isBusy();
+    if (!eligible() || session.client || connectionOperation) return;
+    if (automaticPending?.version === version) return automaticPending.promise;
+    const pending = (async () => {
+      const folders = vscode.workspace.workspaceFolders || [];
+      const sameFolder = folder => process.platform === 'win32'
+        ? path.resolve(folder.uri.fsPath).toLowerCase() === path.resolve(inspectionScope).toLowerCase()
+        : path.resolve(folder.uri.fsPath) === path.resolve(inspectionScope);
+      const folder = inspectionScope ? folders.find(sameFolder) : folders.length === 1 ? folders[0] : undefined;
+      if (!folder || folder.uri.scheme !== 'file') return;
+      const config = await services.config(undefined, folder);
+      if (!eligible() || session.client || connectionOperation ||
+          config?.sourceFormat !== 'jox' || config.workingMode !== 'existing' || (config.server || 'singleUser') !== 'singleUser' ||
+          !['installPath', 'databasePath', 'iniPath'].every(key => typeof config[key] === 'string' && config[key])) return;
+      const automaticConfig = { ...config, cwd: config.cwd || folder.uri.fsPath };
+      const key = inspectionIdentity(automaticConfig).secretKey;
+      if (automaticAttempts.has(key)) return;
+      const authentication = await readInspectionCredentials(context.secrets, key);
+      if (!eligible() || session.client || connectionOperation ||
+          !vscode.workspace.workspaceFolders?.some(open => open.uri.toString() === folder.uri.toString())) return;
+      automaticAttempts.add(key);
+      if (authentication === undefined) return;
+      await connect({ automatic: { config: automaticConfig, authentication } });
+    })().catch(error => {
+      if (!eligible() || error.code === 'JADE_RUNTIME_NOT_CONFIGURED') return;
+      automaticError = diagnostic(error);
+      output.appendLine(error.message);
+      refreshDescription();
+    }).finally(() => {
+      if (automaticPending?.promise === pending) automaticPending = undefined;
+    });
+    automaticPending = { version, promise: pending };
+    return pending;
+  }
+  function watchInspectionView(tree) {
+    const changed = ({ visible }) => {
+      if (!visible) { visibleInspectionViews.delete(tree); return; }
+      visibleInspectionViews.add(tree);
+      return autoConnectWhenVisible();
+    };
+    const listener = tree.onDidChangeVisibility?.(changed);
+    if (tree.visible) queueMicrotask(() => changed({ visible: tree.visible }));
+    return { dispose() { listener?.dispose(); visibleInspectionViews.delete(tree); } };
+  }
+  async function workingSchemaChoices(folder) {
+    const binding = workingCatalogue(folder);
+    const names = [];
+    if (!binding) return names;
+    let offset = 0;
+    while (offset !== null) {
+      const page = await binding.schemas(offset);
+      if (!page || !binding.isCurrent()) return [];
+      for (const row of page.rows) names.push(row.name);
+      offset = page.next_offset;
+    }
+    return names;
   }
   async function cancelConnection() {
     const operation = connectionOperation;
@@ -497,6 +566,7 @@ function registerObjectExplorer(vscode, context, services) {
     }
     const loaded = await loadCatalog(true,{refresh:!!catalog});
     if (!loaded) throw Error("Inspection connection was cancelled.");
+    if (session.target === 'working' && currentConfig) automaticAttempts.add(inspectionIdentity(currentConfig).secretKey);
     events.fire();
     refreshDescription();
     return {
@@ -1463,8 +1533,10 @@ function registerObjectExplorer(vscode, context, services) {
     inspectionScope ||= connectionOperation?.config?.workspaceRoots?.[0] || currentConfig?.workspaceRoots?.[0];
     currentConfig = undefined;
     currentTarget = undefined;
+    automaticError = undefined;
     await cancelConnection();
     refreshDescription();
+    return autoConnectWhenVisible();
   }
   for (const subscription of [
     vscode.workspace.onDidChangeConfiguration?.(event => {
@@ -1484,6 +1556,7 @@ function registerObjectExplorer(vscode, context, services) {
     catalogueEvents,
     output,
     view,
+    watchInspectionView(view),
     status,
     {
       dispose() {
@@ -1556,6 +1629,7 @@ function registerObjectExplorer(vscode, context, services) {
     vscode.commands.registerCommand("jadeNative.disconnectObjects", () =>
       action(async () => {
         if (services.isBusy()) throw Error('Wait for the current Jade operation or cancel it first.');
+        automaticDisabled = true;
         ++browseVersion;
         if (connectionOperation) await cancelConnection();
         const target = session.target, generation = session.generation;
@@ -1571,7 +1645,7 @@ function registerObjectExplorer(vscode, context, services) {
       }),
     ),
     vscode.commands.registerCommand("jadeNative.cancelObjectInspection", () =>
-      action(() => { ++browseVersion; return cancelConnection(); }),
+      action(() => { automaticDisabled = true; ++browseVersion; return cancelConnection(); }),
     ),
     vscode.commands.registerCommand("jadeNative.refreshObjects", () =>
       action(async () => {
@@ -1654,12 +1728,16 @@ function registerObjectExplorer(vscode, context, services) {
     instanceCatalogue: row => instanceCatalogues.get(instanceCatalogueKey(row))?.controller,
     browseInstances,
     connectWorkingProject,
+    watchInspectionView,
     hasWorkingConfiguration,
     workingCatalogue,
+    workingSchemaChoices,
     onDidChangeCatalogue: catalogueEvents.event,
     ownsLock: () => lock,
     releaseForOperation: async () => {
       ++browseVersion;
+      if (session.client && session.target === 'working' && currentConfig)
+        automaticAttempts.delete(inspectionIdentity(currentConfig).secretKey);
       await cancelConnection();
       if (lock) {
         lockOwner = undefined;

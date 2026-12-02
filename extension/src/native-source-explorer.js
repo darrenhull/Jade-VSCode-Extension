@@ -162,6 +162,7 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
     bindWorkingInspector(value) {
       inspector = value;
       context.subscriptions.push(value.onDidChangeCatalogue(() => events.fire()));
+      if (value.watchInspectionView) context.subscriptions.push(value.watchInspectionView(view));
     }
   };
 }

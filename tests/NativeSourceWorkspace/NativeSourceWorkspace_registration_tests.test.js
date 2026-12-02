@@ -118,6 +118,7 @@ test('shipped activation uses one shared CLI and never loads legacy source index
   f.client.inspectionTarget = async (config, target) => (await f.client.request('inspect.target', { config, target }).promise).config;
   f.vscode.workspace.getConfiguration = () => ({ get: key => settings[key], inspect: () => ({}) });
   let inspection, disposed = false;
+  const watchedViews = [];
   f.client.dispose = async () => { disposed = true; };
   const source = fs.readFileSync(path.resolve(__dirname, '../../extension/src/extension.js'), 'utf8');
   const exported = { exports: {} };
@@ -128,7 +129,8 @@ test('shipped activation uses one shared CLI and never loads legacy source index
     if (name === './cli-gateway') return { configure: value => { assert.ok(value === f.client || value === undefined); } };
     if (name === './object-explorer') return { registerObjectExplorer: (_vscode, _context, options) => {
       inspection = options;
-      return { releaseForOperation: async () => {}, onDidChangeCatalogue: () => ({ dispose() {} }) };
+      return { releaseForOperation: async () => {}, onDidChangeCatalogue: () => ({ dispose() {} }),
+        watchInspectionView: view => { watchedViews.push(view); return { dispose() {} }; } };
     } };
     if (['./language-tools', './workspace-index', './SourceIndexCache', './class-view', './testing', './navigation'].includes(name)) assert.fail('JOX activation loaded legacy machinery: ' + name);
     return name.startsWith('./') ? require('../../extension/src/' + name.slice(2)) : require(name);
@@ -136,6 +138,7 @@ test('shipped activation uses one shared CLI and never loads legacy source index
   vm.runInNewContext('(function(require,module,__dirname){' + source + '\n})', { process, Buffer, console })(require_, exported, path.resolve(__dirname, '../../extension/src'));
   const registered = exported.exports.activate({ ...f.context, extensionPath: 'C:/extension', workspaceState: { get: () => undefined } });
   assert.equal(registered.nativeTests, f.client); assert.equal(inspection.client, f.client);
+  assert.ok(watchedViews.includes(registered.tools.view), 'Jade Tools can trigger sidebar auto-connect while both explorers are collapsed');
   const config = await inspection.config(undefined, f.folder);
   assert.equal(config.databasePath, settings.databasePath); assert.equal(config.iniPath, settings.iniPath);
   assert.equal(Object.hasOwn(config, 'user'), false); assert.equal(Object.hasOwn(config, 'password'), false);

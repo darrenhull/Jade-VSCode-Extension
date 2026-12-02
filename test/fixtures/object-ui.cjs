@@ -5,7 +5,7 @@ const { EventEmitter } = require("node:events"),
   os = require("node:os");
 const { registerObjectExplorer } = require("../../extension/src/object-explorer");
 const oid = (n) => n === 10 ? "51.1 (t)" : n === 20 ? "66.101.305.2.1" : `9002.${n}`;
-function setup({ catalogHandler, delayedBusy = false, authentication = false, nativeTarget = false, sourceContext, openClassSource, configError, pullSource, closeSubsequentAutomatically = false, projectScopedConfig = false, resolveInspectionTarget, secretStorage, resolveConfig, closeAutomatically = false } = {}) {
+function setup({ catalogHandler, delayedBusy = false, authentication = false, nativeTarget = false, sourceContext, openClassSource, configError, pullSource, closeSubsequentAutomatically = false, projectScopedConfig = false, resolveInspectionTarget, secretStorage, resolveConfig, closeAutomatically = false, initiallyVisible = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "jade-object-ui-")),
     commands = new Map(),
     configCalls = [],
@@ -22,7 +22,7 @@ function setup({ catalogHandler, delayedBusy = false, authentication = false, na
     contexts = new Map(),
     prompts = [], outputLines = [], transportOptions = [];
   let busy = false,
-    allowBusy, configurationListener, saveListener;
+    allowBusy, configurationListener, saveListener, visibilityListener;
   const uri = (file) => ({
       scheme: "file",
       fsPath: file,
@@ -46,7 +46,8 @@ function setup({ catalogHandler, delayedBusy = false, authentication = false, na
     }
   }
   const disposable = { dispose() {} },
-    view = { dispose() {}, reveal: async () => {} },
+    view = { dispose() {}, reveal: async () => {}, visible: initiallyVisible,
+      onDidChangeVisibility: listener => { visibilityListener = listener; return disposable; } },
     vscode = {
       CancellationTokenSource: class {
         constructor() { this.events = new Emitter(); this.token = { isCancellationRequested: false, onCancellationRequested: this.events.event }; }
@@ -87,7 +88,7 @@ function setup({ catalogHandler, delayedBusy = false, authentication = false, na
           dispose() {},
         }),
         createStatusBarItem: () => { const status={show(){},dispose(){}};statuses.push(status);return status; },
-        createTreeView: () => view,
+        createTreeView: (_id, options) => { view.provider = options.treeDataProvider; return view; },
         showQuickPick: async () => ({ target: "source" }),
         showInputBox: async (options) => {
           prompts.push(options);
@@ -270,9 +271,11 @@ function setup({ catalogHandler, delayedBusy = false, authentication = false, na
     prompts,
     outputLines,
     progressOperations,
+    view,
     contexts,
     root,
     allowBusy: () => allowBusy?.(),
+    setViewVisible: visible => { view.visible = visible; return visibilityListener?.({ visible }); },
     changeConfiguration: event => configurationListener?.(event),
     saveConfiguration: file => saveListener?.({uri:uri(file)}),
     busy: () => busy,

@@ -108,14 +108,24 @@ function createSemanticWorkspaceTransport(workspace, client) {
   };
 }
 
-function registerNativeSourceWorkspaces(vscode, context, workspace, client) {
+async function listScratchSchemas(folder, config, workingSchemaChoices) {
+  const [saved, working] = await Promise.allSettled([
+    listSavedJoxSchemas(folder.uri.fsPath, config),
+    Promise.resolve().then(() => workingSchemaChoices?.(folder))
+  ]);
+  const workingNames = working.status === 'fulfilled' ? working.value || [] : [];
+  if (saved.status === 'rejected' && !workingNames.length) throw saved.reason;
+  return [...new Set([...(saved.status === 'fulfilled' ? saved.value : []), ...workingNames])]
+    .sort((a, b) => a.localeCompare(b));
+}
+function registerNativeSourceWorkspaces(vscode, context, workspace, client, workingSchemaChoices) {
   const transport = createSemanticWorkspaceTransport(workspace, client);
   return registerWorkspaces(vscode, context, { ...transport,
     configFor: (_document, scope) => ({ ...workspace.project(scope.folder).provider.config, cwd: scope.folder.uri.fsPath }),
     schemaChoices: scope => {
       const project = workspace.project(scope.folder);
-      return listSavedJoxSchemas(scope.folder.uri.fsPath, project.provider.config);
+      return listScratchSchemas(scope.folder, project.provider.config, workingSchemaChoices);
     }
   });
 }
-module.exports = { createSemanticWorkspaceTransport, registerNativeSourceWorkspaces };
+module.exports = { createSemanticWorkspaceTransport, listScratchSchemas, registerNativeSourceWorkspaces };
