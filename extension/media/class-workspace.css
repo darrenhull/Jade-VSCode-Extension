@@ -11,7 +11,23 @@ button.primary{background:var(--vscode-button-background);color:var(--vscode-but
 .inline-copilot textarea { display: block; width: 100%; min-height: 3rem; resize: vertical; font: inherit;
   padding: 6px 8px; border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
   background: var(--vscode-input-background); color: var(--vscode-input-foreground); }
-.inline-copilot pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; }
+.copilot-review {
+  display: grid; gap: 6px; max-height: min(36vh, 22rem); overflow: auto;
+  margin: 8px 0 12px; padding: 2px;
+}
+.copilot-review-range { font-size: .85em; padding: 3px 8px; }
+.copilot-review pre {
+  border: 0; max-height: none; overflow: visible; margin: 0; padding: 3px 8px 6px;
+  font-size: var(--vscode-editor-font-size, 13px); line-height: 1.5;
+}
+.copilot-review-added {
+  border-inline-start: 2px solid var(--vscode-editorGutter-addedBackground);
+  background: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
+}
+.copilot-review-removed {
+  border-inline-start: 2px solid var(--vscode-editorGutter-deletedBackground);
+  background: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
+}
 #copilot-edit svg { width: 1em; height: 1em; vertical-align: -0.125em; margin-inline-end: 0.35em; }
 
 .jade-source-preview {

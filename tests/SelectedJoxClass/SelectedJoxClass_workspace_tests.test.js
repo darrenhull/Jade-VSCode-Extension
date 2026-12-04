@@ -6,9 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { registerNativeClassWorkspaces } = require('../../extension/src/native-class-workspaces');
+const { version } = require('../../extension/package.json');
 
 test('opens a selected Working class on its raw saved file with members and source navigation', async t => {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jade-selected-view-')));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `${version}-selected-jox-view-`)));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const filename = path.join(root, 'schemas', 'Ledger', 'types', 'Widget.jox');
   const text = '<Class name="Widget"><PrimAttribute name="count"/><JadeMethod name="run"><source>run();</source></JadeMethod><Constant name="Example"><source>23</source></Constant></Class>';
@@ -61,8 +62,13 @@ test('opens a selected Working class on its raw saved file with members and sour
   const context = { subscriptions: [], extensionUri: folder.uri,
     workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
   const workspace = { project: () => project, recover() { assert.fail('Selected JOX called native recovery'); } };
-  const classWorkspaces = registerNativeClassWorkspaces(vscode, context, workspace,
-    { suggestWithCopilot: async request => { copilot.push(request); return 'run(); // Copilot'; } });
+  const classWorkspaces = registerNativeClassWorkspaces(vscode, context, workspace, {
+    suggestWithCopilot: async request => {
+      copilot.push(request);
+      if (request.prompt === 'Prepare a parent suggestion before switching') return 'run(); // Stale Copilot';
+      return 'run(); // Copilot';
+    },
+  });
   const opened = await classWorkspaces.openWorkingClass(project, { schema: 'Ledger', name: 'Widget' });
   assert.equal(opened.uri, file(filename).toString());
   assert.equal(calls[0][1].fsPath, filename);
@@ -78,17 +84,17 @@ test('opens a selected Working class on its raw saved file with members and sour
   assert.equal(preview.readOnly, false);
   assert.equal(preview.canEditWithCopilot, true);
   assert.equal(copilot.length, 0);
-  await dispatch({ command: 'copilotPrompt', prompt: 'Add a comment' });
+  await dispatch({ command: 'copilotPrompt', requestId: 1, prompt: 'Add a comment' });
   assert.equal(copilot[0].text, 'run();');
   assert.equal(document.getText(), text, 'Unapproved Copilot suggestion changed source');
   assert.equal(replies.at(-1).text, 'run(); // Copilot');
   await dispatch({ command: 'editorEdit', edit: { ...preview, start: 6, end: 6, text: ' // <&>' } });
   assert.match(document.text, /run\(\); \/\/ &lt;&amp;&gt;/);
   assert.match(document.text, /<Constant name="Example"><source>23<\/source>/);
-  await dispatch({ command: 'copilotApply' });
+  await dispatch({ command: 'copilotApply', requestId: 1 });
   assert.match(replies.at(-1).error, /changed/);
-  await dispatch({ command: 'copilotPrompt', prompt: 'Rewrite that comment' });
-  await dispatch({ command: 'copilotApply' });
+  await dispatch({ command: 'copilotPrompt', requestId: 2, prompt: 'Rewrite that comment' });
+  await dispatch({ command: 'copilotApply', requestId: 2 });
   assert.match(document.text, /run\(\); \/\/ Copilot/);
   document.text = text;
   document.version++;
@@ -144,7 +150,7 @@ test('opens a selected Working class on its raw saved file with members and sour
   assert.equal(declaration.canOpenDeclaring, undefined);
   assert.equal(declaration.canEditWithCopilot, undefined);
   assert.match(declaration.reason, /Working database/);
-  await dispatch({ command: 'copilotPrompt', prompt: 'This source is not editable' });
+  await dispatch({ command: 'copilotPrompt', requestId: 3, prompt: 'This source is not editable' });
   assert.equal(copilot.length, 2);
   await dispatch({ command: 'editorEdit', edit: { ...declaration, uri: file(child).toString(), start: 0, end: 0, text: 'invalid' } });
   assert.ok(replies.some(reply => reply.command === 'editorRejected' && /read-only/.test(reply.message)));
@@ -174,20 +180,26 @@ test('opens a selected Working class on its raw saved file with members and sour
   assert.equal(inheritedPreview.readOnly, false);
   assert.equal(inheritedPreview.uri, file(filename).toString());
   assert.equal(inheritedPreview.canEditWithCopilot, true);
-  await dispatch({ command: 'copilotPrompt', prompt: 'Edit the declaring file' });
+  await dispatch({ command: 'copilotPrompt', requestId: 4, prompt: 'Edit the declaring file' });
   assert.equal(copilot.length, 3);
   await dispatch({ command: 'editorEdit', edit: { ...inheritedPreview, uri: file(child).toString(), start: 6, end: 6, text: ' invalid' } });
   assert.equal(document.getText(), text);
   await dispatch({ command: 'editorEdit', edit: { ...inheritedPreview, start: 6, end: 6, text: ' // applied to parent' } });
   assert.match(document.getText(), /applied to parent/);
-  await dispatch({ command: 'copilotApply' });
+  await dispatch({ command: 'copilotApply', requestId: 4 });
   assert.match(replies.at(-1).error, /changed/);
-  await dispatch({ command: 'copilotPrompt', prompt: 'Apply to the same declaring file' });
+  await dispatch({ command: 'copilotPrompt', requestId: 5, prompt: 'Apply to the same declaring file' });
   assert.match(copilot.at(-1).text, /applied to parent/);
-  await dispatch({ command: 'copilotApply' });
+  await dispatch({ command: 'copilotApply', requestId: 5 });
   assert.match(document.getText(), /\/\/ Copilot/);
   assert.match(replies.findLast(reply => reply.command === 'editorSnapshot').snapshot.text, /\/\/ Copilot/);
-  assert.match(replies.findLast(reply => reply.command === 'editorSnapshot').snapshot.text, /\/\/ Copilot/);
+  const appliedParent = document.getText();
+  await dispatch({ command: 'copilotPrompt', requestId: 6, prompt: 'Prepare a parent suggestion before switching' });
+  assert.equal(replies.at(-1).text, 'run(); // Stale Copilot', replies.at(-1).error);
+  await dispatch({ command: 'select', id: databaseMethod.id });
+  await dispatch({ command: 'copilotApply', requestId: 6 });
+  assert.equal(document.getText(), appliedParent);
+  await dispatch({ command: 'select', id: inheritedMethod.id });
   await dispatch({ command: 'editorSave', uri: inheritedPreview.uri });
   assert.deepEqual(saves.map(uri => uri.fsPath), [filename]);
   assert.match(await fs.readFile(filename, 'utf8'), /\/\/ Copilot/);
@@ -253,13 +265,10 @@ test('opens a selected Working class on its raw saved file with members and sour
     .flatMap(group => group.items).find(member => member.name === 'own');
   await dispatch({ command: 'select', id: inheritedMethod.id });
   const prior = replies.findLast(reply => reply.command === 'editorSnapshot').snapshot;
-  await dispatch({ command: 'copilotPrompt', prompt: 'Prepare a parent suggestion before switching' });
   await dispatch({ command: 'select', id: localMethod.id });
   const childPreview = replies.findLast(reply => reply.command === 'editorSnapshot').snapshot;
   assert.equal(childPreview.version, prior.version);
   assert.equal(childPreview.uri, file(child).toString());
-  await dispatch({ command: 'copilotApply' });
-  assert.match(replies.at(-1).error, /changed/);
   await dispatch({ command: 'editorSave', uri: prior.uri });
   assert.deepEqual(saves.map(uri => uri.fsPath), [filename]);
   await dispatch({ command: 'editorEdit', edit: { ...childPreview, start: 6, end: 6, text: ' // child source' } });
@@ -301,7 +310,7 @@ test('opens a selected Working class on its raw saved file with members and sour
   assert.equal(shown.document,declaringDocument);
   assert.equal(shown.selection.start,aliasText.indexOf('testPayment();'));
   assert.ok(watchers.has(actual));
-  await dispatch({command:'copilotPrompt',prompt:'Update the declaration'});
+  await dispatch({command:'copilotPrompt',requestId:7,prompt:'Update the declaration'});
   assert.equal(copilot.at(-1).text,'testPayment();');
   assert.deepEqual(aliasCalls,['7.1']);
 
