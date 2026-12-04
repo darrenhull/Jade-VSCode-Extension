@@ -1,7 +1,22 @@
 "use strict";
 const crypto = require("node:crypto");
+const { maskTrivia } = require("./source_symbols");
 const KINDS = new Set(["all", "property", "reference", "method", "typeMethod", "constant", "key", "base"]);
 const STATE_KEY = "jade.classWorkspaces.v1";
+function methodHeader(text) {
+  const code = maskTrivia(text);
+  const start = /^\s*[A-Za-z_]\w*\s*\(/.exec(code);
+  if (!start) return "";
+  let depth = 1;
+  for (let index = start[0].length; index < code.length; index++) {
+    if (code[index] === "(") depth++;
+    if (code[index] === ")") depth--;
+    if (depth !== 0) continue;
+    const end = code.indexOf(";", index);
+    return end < 0 ? "" : text.slice(0, end + 1).replace(/\r\n?/g, "\n").trim();
+  }
+  return "";
+}
 function classIdentity(row) {
   if (row.provider && row.projectId && row.entityId) return JSON.stringify([row.provider, row.projectId, row.entityId]);
   return JSON.stringify([String(row.projectId || row.projectRoot || row.workspaceRoot || row.project || ""), String(row.schema || ""), String(row.owner || row.className || row.name || ""), String(row.importIdentity || ""), String(row.packageAlias || ""), String(row.file || "")]);
@@ -195,11 +210,14 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
           case "layout": record.state = normalizeState({ ...record.state, railWidth: value.railWidth, scrollTop: value.scrollTop }); persist(record); break;
           case "copilotCancel": cancelCopilot(); break;
           case "copilotPrompt": {
+            const { requestId } = value;
+            if (!Number.isSafeInteger(requestId) || requestId < 1) break;
+            const result = fields => send({ command: "copilotResult", requestId, ...fields });
             cancelCopilot();
             const member = editableSelectedMember(), preview = member && services.memberPreview?.(member);
             const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
-            if (!preview?.canEditWithCopilot || !prompt || prompt.length > 4000) {
-              await send({ command: "copilotResult", error: "Enter a request for the selected editable member." });
+            if (!preview?.canEditWithCopilot || !["method", "typeMethod"].includes(member.kind) || !prompt || prompt.length > 4000) {
+              await result({ error: "Enter a request for the selected editable member." });
               break;
             }
             const selection = record.selectionRevision, source = sourceDocument();
@@ -210,14 +228,19 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
             try {
               const replacement = await services.suggestWithCopilot({ text: preview.text, prompt, token: cancellation.token, isCurrent });
               if (isCurrent() && replacement !== undefined) {
-                suggestion = { member, preview, replacement, selection, source };
-                await send({ command: "copilotResult", text: replacement });
+                if (typeof replacement !== "string" || replacement.length > 262144)
+                  throw Error("Copilot returned an invalid or oversized method.");
+                const originalHeader = methodHeader(preview.text);
+                if (!originalHeader || originalHeader !== methodHeader(replacement))
+                  throw Error("Copilot changed the method signature. Ask for a change to the method body.");
+                suggestion = { member, preview, replacement, selection, source, requestId };
+                await result({ before: preview.text, text: replacement });
               } else if (copilot === cancellation) {
-                await send({ command: "copilotResult", error: "The source changed. Submit a new request." });
+                await result({ error: "The source changed. Submit a new request." });
               }
             } catch (error) {
               if (copilot === cancellation)
-                await send({ command: "copilotResult", error: error?.message || "Copilot could not edit this member." });
+                await result({ error: error?.message || "Copilot could not edit this member." });
             } finally {
               if (copilot === cancellation) { copilot = undefined; cancellation.dispose(); }
             }
@@ -225,12 +248,14 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
           }
           case "copilotApply": {
             const accepted = suggestion;
+            if (!accepted || value.requestId !== accepted.requestId) break;
+            const { requestId } = accepted;
             suggestion = undefined;
             const isCurrent = () => !record.closed && !disposed && accepted &&
               record.selectionRevision === accepted.selection && accepted.source === sourceDocument() &&
               accepted.source?.version === accepted.preview.version;
             if (!isCurrent()) {
-              await send({ command: "copilotResult", error: "The source changed. Submit a new request." });
+              await send({ command: "copilotResult", requestId, error: "The source changed. Submit a new request." });
               break;
             }
             const { member, preview, replacement } = accepted;
@@ -241,9 +266,9 @@ function createClassWorkspaces(vscode, context, adapters = {}) {
               }, isCurrent);
               if (updated) await updateDocument(updated, member.id);
               if (record.selectionRevision === accepted.selection && accepted.source === sourceDocument())
-                await send({ command: "copilotApplied" });
+                await send({ command: "copilotApplied", requestId });
             } catch (error) {
-              await send({ command: "copilotResult", error: error?.message || "The suggestion could not be applied." });
+              await send({ command: "copilotResult", requestId, error: error?.message || "The suggestion could not be applied." });
             }
             break;
           }
