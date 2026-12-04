@@ -1,13 +1,55 @@
 'use strict';
-// Render native context/ranges. No XML, CLS parser, language graph or file scan.
+const { savedJoxMethodDefinition } = require('./saved-jox-method-definition');
+
 function registerNativeSourceLanguage(vscode, context, workspace) {
   const selector = { language: 'jade-nz', scheme: 'jade-source' };
+  const savedSelector = { language: 'jade-jox', scheme: 'file' };
   const range = value => new vscode.Range(value.start.line, value.start.character, value.end.line, value.end.character);
   const binding = document => workspace.record(document.uri).document;
   const contains = (value, point) => value &&
     (point.line > value.start.line || point.line === value.start.line && point.character >= value.start.character) &&
     (point.line < value.end.line || point.line === value.end.line && point.character < value.end.character);
+  const notice = message => vscode.window.setStatusBarMessage?.(message, 7000);
+
+  async function savedDefinition(document, position, token, project, isCurrent) {
+    const version = document.version;
+    const current = () => !token?.isCancellationRequested && !document.isClosed && document.version === version && (!isCurrent || isCurrent());
+    if (!current()) return;
+    if (document.isDirty) {
+      notice('Jade Definition uses saved JOX. Save your unsaved edits to resolve this location.');
+      return;
+    }
+    try {
+      const exact = await savedJoxMethodDefinition(project || workspace.projectForUri(document.uri), document, document.offsetAt(position));
+      if (!current() || document.isDirty) return;
+      if (exact) return new vscode.Location(document.uri,
+        new vscode.Range(document.positionAt(exact.start), document.positionAt(exact.end)));
+      notice('Jade could not confirm a declaration here. Saved JOX can resolve direct self calls to methods declared in this file.');
+    } catch (error) {
+      if (current()) notice('Jade could not confirm the saved JOX declaration. ' + error.message);
+    }
+  }
+
+  function unavailable(action) {
+    const title = action === 'references' ? 'Find All References' : 'Go to Implementation';
+    notice('Jade ' + title + ' needs native method resolution, which this CLI does not supply for JOX.');
+  }
+
+  async function navigateSavedMethod(action, { document, position, project, isCurrent }) {
+    if (isCurrent && !isCurrent()) return;
+    if (action === 'references' || action === 'implementation') return unavailable(action);
+    if (action !== 'definition') return;
+    const version = document.version;
+    const location = await savedDefinition(document, position, undefined, project, isCurrent);
+    if (!location || document.isClosed || document.isDirty || document.version !== version || isCurrent && !isCurrent()) return;
+    const visible = vscode.window.visibleTextEditors?.find(editor => editor.document === document);
+    await vscode.window.showTextDocument(document, {
+      selection: location.range, viewColumn: visible?.viewColumn ?? vscode.ViewColumn.Beside
+    });
+  }
+
   context.subscriptions.push(
+    vscode.languages.registerDefinitionProvider(savedSelector, { provideDefinition: savedDefinition }),
     vscode.languages.registerCompletionItemProvider(selector, {
       provideCompletionItems(document) {
         const native = binding(document);
@@ -52,6 +94,6 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
       }
     })
   );
-  return { binding };
+  return { binding, navigateSavedMethod };
 }
 module.exports = { registerNativeSourceLanguage };
