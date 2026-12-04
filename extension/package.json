@@ -32,6 +32,11 @@
     "onNotebook:jade-workspace"
   ],
   "contributes": {
+    "chatSkills": [
+      { "path": "./skills/jade-language/SKILL.md" },
+      { "path": "./skills/mermaid/SKILL.md" },
+      { "path": "./skills/drawio/SKILL.md" }
+    ],
     "customEditors": [
       {
         "viewType": "jade.classWorkspace",
