@@ -5,13 +5,14 @@
 - Discover tests directly from saved JOX in test schemas without starting a source cache rebuild. Running a test resolves its native identity in the selected project.
 - Review and apply saved changes to a linked Working database from Jade Tools. When saved changes block a test or Scratch Pad run, apply them after review and continue the requested run.
 - Check saved changes in the Jade sidebar. Open a diff for an added, modified, or deleted JOX file when Working has a verified local Git baseline.
+- With a CLI that supports test profiling, right-click a single Jade test and choose **Profile This Test**. Sort by calls or elapsed time and open a profiled method in Class Workspace. Help icons explain self and inclusive time.
 - Bundle the published Jade CLI 0.11.18.
 
-# 0.23.21-alpha.36 - Review Working changes and recovery
+# 0.23.21-alpha.36 - Review Working changes and profile tests
 
 - Open **Working Changes** in the Jade sidebar and choose **Check Saved Changes**. Review the saved paths and inspect the diff for added, modified, or deleted JOX files when Working has a verified local Git baseline.
-- Recover an interrupted stock Working deployment at its recorded revision. Review any newer saved changes before applying them.
-- View available stock JadeGit timings for database open, deployment, verification, and native loading and reorganisation in the setup output.
+- With Jade CLI 0.11.19, recover an interrupted stock Working deployment at its recorded revision. Review any newer saved changes before applying them. Setup output reports available timings for database open, deployment, verification, and native loading and reorganisation.
+- With a CLI that supports test profiling, use **Profile This Test** from a single Jade test's context menu. Sort its calls and elapsed times, open a saved method, and read the timing definitions beside the column headings.
 
 # 0.23.21-alpha.24 - Edit Working class members in VS Code
 

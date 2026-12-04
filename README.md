@@ -11,7 +11,7 @@ Download the VSIX for the release you want. In VS Code open **Extensions**, choo
 | [Stable extension 0.23.20](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.20) | Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15), the CLI pinned on the extension's default branch. This is the stable workflow described below. |
 | [GitHub preview 0.23.21-alpha.35](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.35) | Includes inline method editing, Scratch Pad, Testing, and reviewed Apply Working Changes for linked Working. |
 
-This checkout pins the published Jade CLI 0.11.18 in the distribution manifest.
+This checkout pins the published Jade CLI 0.11.18 in the distribution manifest. The planned 0.11.19 update supplies the stock Working recovery and setup timings described below.
 
 The CLI updater checks for published stable CLI updates on a best-effort schedule of about five minutes. This is not a five-minute delivery guarantee. The updater opens a Draft dependency pull request for review. A later standalone CLI release reaches the extension through a reviewed dependency update and a new extension release.
 
@@ -20,6 +20,8 @@ The CLI updater checks for published stable CLI updates on a best-effort schedul
 1. Open a local Git checkout with saved `.jox` files and run **Jade: Set Up Project**. Select a connection profile if prompted. Jade Tools remembers the choice for the workspace.
 2. Review the configured Jade installation, INI file, and existing local **Working** database. Confirm only when you intend to reconcile the database with the saved checkout, because setup can overwrite unexported changes in Working.
 3. Check **Output → Jade Project Setup** for progress and the result. Then open Object Explorer or discover tests when you need those saved-source views.
+
+With Jade CLI 0.11.19, setup resumes an interrupted deployment at its recorded revision and reports timings for the stages that ran. Review any newer saved changes separately in **Working Changes**.
 
 Existing Working setup reads the selected saved files on disk, including saved uncommitted edits. It updates the configured Working database in place without creating another database, taking a backup, or extracting source. With the bundled CLI, it captures the saved checkout without preparing the whole semantic source catalogue. The qualified ANSI route applies supported class, method, and property changes. A refused change or incomplete native load is reported as a failure.
 
@@ -63,6 +65,7 @@ The GitHub preview includes the [Working hierarchy changes](https://github.com/d
 - Select a Jade test in VS Code **Testing** to open its **Test Workspace** with the selected method and its current session result. Use **Run Test** to run that method and **Open Original Source** to jump to its declaration. If a failed row opens VS Code's failure Peek, use its **Open Test Workspace** action.
 - For a linked stock Working database, **Jade Tools → Apply Working Changes** reviews the saved checkout changes and applies the delta to Working. If a test or Scratch Pad run finds eligible unapplied changes, **Apply Working Changes & Run** reviews the same changes and continues the original run after applying them.
 - In the source under review, open **Working Changes** beside Object Explorer and choose **Check Saved Changes**. The view shows recovery status and exact revisions when supported by the CLI. Open an added, modified, or deleted file to see its diff when Working has a verified baseline in the local Git checkout.
+- With a CLI that supports stock Working test profiling, right-click one Jade test in **Testing** and choose **Profile This Test**. Sort methods by calls, self elapsed time, or inclusive elapsed time. Use the timing help icons for definitions, or select a method to open its saved declaration in Class Workspace. [Profile results in VS Code](docs/screenshots/test-profiling/inclusive-elapsed-help.png)
 - **Database Objects** checks the selected instance's saved class path without starting whole-checkout source preparation. **Open class source** opens the corresponding saved file. For a class shown under a different schema, Object Explorer checks its exact declaring schema. When source is unavailable, the UI reports the paths it checked.
 
 See [native class search and paging tracking](https://github.com/darrenhull/Jade-VSCode-Extension/issues/15). Jade Tools is independent of Jade Software.
