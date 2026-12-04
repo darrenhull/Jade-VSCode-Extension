@@ -57,7 +57,9 @@ test('opens a selected Working class on its raw saved file with members and sour
     },
     ViewColumn: { Beside: 2 },
   };
-  const context = { subscriptions: [], extensionUri: folder.uri };
+  const state = new Map();
+  const context = { subscriptions: [], extensionUri: folder.uri,
+    workspaceState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) } };
   const workspace = { project: () => project, recover() { assert.fail('Selected JOX called native recovery'); } };
   const classWorkspaces = registerNativeClassWorkspaces(vscode, context, workspace,
     { suggestWithCopilot: async request => { copilot.push(request); return 'run(); // Copilot'; } });
@@ -302,6 +304,31 @@ test('opens a selected Working class on its raw saved file with members and sour
   await dispatch({command:'copilotPrompt',prompt:'Update the declaration'});
   assert.equal(copilot.at(-1).text,'testPayment();');
   assert.deepEqual(aliasCalls,['7.1']);
+
+  const instances = [];
+  const restored = registerNativeClassWorkspaces(vscode, { ...context, subscriptions: [] }, workspace,
+    { instances: selection => instances.push(selection) });
+  await restored.provider.resolveCustomTextEditor(declaringDocument, panel);
+  await dispatch({command:'ready'});
+  assert.equal(replies.findLast(reply => reply.command === 'workspace').snapshot.identity.qualifiedName,
+    'ConsumerSchema::CardPaymentConsumerTests');
+  await dispatch({command:'instances'});
+  assert.deepEqual(instances.pop(), { schema:'ConsumerSchema', className:'CardPaymentConsumerTests', projectRoot:root });
+  await restored.provider.resolveCustomTextEditor(document, panel);
+  await dispatch({command:'ready'});
+  assert.equal(replies.findLast(reply => reply.command === 'workspace').snapshot.identity.qualifiedName, 'Ledger::Widget');
+  await dispatch({command:'instances'});
+  assert.deepEqual(instances.pop(), { schema:'Ledger', className:'Widget', projectRoot:root });
+
+  const otherFolder = { uri:file(path.join(root,'another-workspace')), name:'another-workspace' };
+  const otherProject = { ...project, folder:otherFolder };
+  vscode.workspace.getWorkspaceFolder = () => otherFolder;
+  const other = registerNativeClassWorkspaces(vscode, { ...context, subscriptions: [] }, { project: () => otherProject });
+  await other.provider.resolveCustomTextEditor(declaringDocument, panel);
+  await dispatch({command:'ready'});
+  assert.equal(replies.findLast(reply => reply.command === 'workspace').snapshot.identity.qualifiedName,
+    'PaymentsSchema::CardPaymentConsumerTests');
+  vscode.workspace.getWorkspaceFolder = () => folder;
 
   await fs.unlink(actual);
   await assert.rejects(classWorkspaces.browseWorkingClassMembers(project, aliasTarget,

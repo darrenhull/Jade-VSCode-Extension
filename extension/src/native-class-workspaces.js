@@ -151,6 +151,20 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
   const savedDocumentStates = new WeakMap();
   let workingHierarchy;
   const savedRows = new Map();
+  const savedAliasesKey = 'jadeNative.savedWorkingClassAliases';
+  const savedAliases = new Map(Object.entries(context.workspaceState?.get(savedAliasesKey) || {}).slice(-MAX_CACHED_CLASSES));
+  const aliasKey = (project, uri) => JSON.stringify([project.folder.uri.toString(), uri]);
+  const sameClass = (a, b) => a.schema === b.schema && a.name === b.name;
+  async function rememberAlias(row) {
+    const key = aliasKey(row.project, row.file);
+    const { target, snapshot } = row.saved;
+    const previous = savedAliases.delete(key);
+    if (!sameClass(target, snapshot)) savedAliases.set(key, target);
+    else if (!previous) return;
+    if (savedAliases.size > MAX_CACHED_CLASSES) savedAliases.delete(savedAliases.keys().next().value);
+    // Memento writes can fail without affecting the live editor or saved source.
+    try { await context.workspaceState?.update(savedAliasesKey, Object.fromEntries(savedAliases)); } catch {}
+  }
   const keyFor = row => JSON.stringify([row.project.provider.binding().projectId, row.entity.id]);
   const sourceUri = async (row, entityId) => row.project.files.open(entityId);
   const original = async (row, id) => workspace.open(row.project, id || row.entity.id, undefined, { viewColumn: vscode.ViewColumn.Beside });
@@ -214,11 +228,14 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       '. Expected ' + expected + ' in the configured schemas folder. Check the checkout or expand the class for deployed metadata.'),
     { code: 'JADE_SELECTED_SAVED_CLASS_MISSING' });
   }
-  async function resolveSavedSelection(project, target, cache, workingCache, supplied) {
+  async function resolveSavedSelection(project, target, cache, workingCache, supplied, restoredOrigin) {
     try { return { snapshot: await loadSaved(project, target, cache), query: supplied }; }
     catch (error) { if (error.code !== 'JADE_SELECTED_SAVED_CLASS_MISSING') throw error; }
     const query = supplied && supplied.isCurrent?.() !== false ? supplied : await workingHierarchy?.(project, target);
-    if (!query) throw missingSavedClass(target);
+    if (!query) {
+      if (restoredOrigin) return { snapshot: await loadSaved(project, restoredOrigin, cache) };
+      throw missingSavedClass(target);
+    }
 
     let declaring;
     try { declaring = await loadWorkingDeclaringIdentity(target, query, workingCache); }
@@ -233,20 +250,22 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       throw error;
     }
   }
-  async function getSavedRow(project, target, { loadHierarchy, onChange } = {}) {
+  async function getSavedRow(project, target, { loadHierarchy, onChange, restoredOrigin } = {}) {
     const key = savedKey(project, target);
     let row = savedRows.get(key);
     const cache = row?.saved.cache ?? createSavedClassCache(), previous = row?.saved.loadHierarchy;
     const supplied = loadHierarchy ?? previous;
     const newWorking = (previous?.cacheKey ?? previous) !== (supplied?.cacheKey ?? supplied);
     const workingCache = newWorking ? {} : row?.saved.workingCache ?? {};
-    const { snapshot, query } = await resolveSavedSelection(project, target, cache, workingCache, supplied);
+    restoredOrigin ??= row?.saved.restoredOrigin;
+    const { snapshot, query } = await resolveSavedSelection(project, target, cache, workingCache, supplied, restoredOrigin);
     if (!row || row.project !== project || row.file !== vscode.Uri.file(snapshot.file).toString()) {
       if (row && !views.has(row.file)) forgetSaved(row);
       row = savedRow(project, target, snapshot, cache, workingCache, query);
       installSavedWatchers(row);
     }
     row.saved.loadHierarchy = query;
+    row.saved.restoredOrigin = restoredOrigin;
     row.saved.workingCache = workingCache;
     if (onChange) row.saved.onChange = onChange;
     if (row.saved.snapshot !== snapshot || newWorking) {
@@ -317,16 +336,19 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       uri = vscode.Uri.file(file).toString();
       row = pending.get(uri);
     }
+    const explicitlyOpened = Boolean(row);
     if (!row) {
       const folder = vscode.workspace.getWorkspaceFolder(document.uri);
       if (!folder) throw Error('Open the saved JOX class from its Working project in Object Explorer.');
       const project = workspace.project(folder);
-      const target = { schema: path.basename(path.dirname(path.dirname(file))), name: path.basename(file, '.jox') };
-      row = await getSavedRow(project, target);
+      const origin = { schema: path.basename(path.dirname(path.dirname(file))), name: path.basename(file, '.jox') };
+      const alias = savedAliases.get(aliasKey(project, uri));
+      row = alias ? await getSavedRow(project, alias, { restoredOrigin: origin }) : await getSavedRow(project, origin);
     }
     if (row.file !== uri || workspace.project(row.project.folder) !== row.project)
       throw Error('The selected saved JOX does not match this Working project.');
     pending.delete(uri);
+    if (explicitlyOpened) await rememberAlias(row);
     let view, activeSource;
     const entryFor = id => inheritedDeclarations(row.saved.snapshot, row.saved.visibleAncestors || [])
       .find(entry => entry.member.id === id);
@@ -464,7 +486,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       const current = ++revision;
       try {
         const { snapshot, query } = await resolveSavedSelection(row.project, row.saved.target, row.saved.cache,
-          row.saved.workingCache, row.saved.loadHierarchy);
+          row.saved.workingCache, row.saved.loadHierarchy, row.saved.restoredOrigin);
         if (disposed || current !== revision) return;
         if (uri !== vscode.Uri.file(snapshot.file).toString()) throw Error('The saved JOX source moved.');
         row.saved.snapshot = snapshot;
