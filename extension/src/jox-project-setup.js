@@ -44,6 +44,13 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     return result;
   };
   const privateRuntime=folder=>new PrivateRuntimeSettings(state,folder.uri.toString());
+  const sourceRootSettings=folder=>vscode.workspace.getConfiguration?.('jadeNative',folder.uri);
+  const sourceRootPreference=folder=>{
+    const settings=sourceRootSettings(folder);
+    return {value:settings?.get('savedSourceRoot'),folderValue:settings?.inspect?.('savedSourceRoot')?.workspaceFolderValue};
+  };
+  const preferredSourceRoot=(folder,preference=sourceRootPreference(folder))=>
+    typeof preference.value==='string'&&preference.value?path.resolve(folder.uri.fsPath,preference.value):undefined;
   const transientRuntime={values:()=>({}),stage:(_values,{validate=()=>{}}={})=>({commit:validate,rollback:async()=>{}})};
   const savedFiles=state?.get(CHECKOUT_FILES,{});
   const acceptedFiles=new Map(Object.entries(savedFiles&&typeof savedFiles==='object'&&!Array.isArray(savedFiles)?savedFiles:{}).filter(([,entry])=>entry&&(entry.file===null||typeof entry.file==='string')&&(entry.fingerprint===null||/^[a-f0-9]{64}$/.test(entry.fingerprint))&&entry.defaults&&Object.entries(entry.defaults).every(([key,value])=>CHECKOUT_DEFAULTS.includes(key)&&(typeof value==='string'||key==='workspaceRoots'&&Array.isArray(value)&&value.every(root=>typeof root==='string')))));
@@ -64,7 +71,10 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     if(acceptedDirect?.defaults.workingMode==='existing'&&effectiveMode&&effectiveMode!=='existing')return {...configured,workingMode:effectiveMode};
     const targetKeys=['installPath','databasePath','iniPath','server','characterSet','schemaPath','workspaceRoots'];
     if(acceptedDirect?.defaults.storagePath!==undefined)targetKeys.push('storagePath');
-    const targetChanged=acceptedDirect&&targetKeys.some(key=>configured[key]!==undefined&&configured[key]!==''&&!isDeepStrictEqual(configured[key],acceptedDirect.defaults[key]));
+    const preferred=acceptedDirect?.defaults.workingMode==='existing'&&project.schemaPath===undefined&&project.workspaceRoots===undefined?
+      preferredSourceRoot(folder):undefined;
+    const targetChanged=acceptedDirect&&(targetKeys.some(key=>configured[key]!==undefined&&configured[key]!==''&&!isDeepStrictEqual(configured[key],acceptedDirect.defaults[key]))||
+      preferred&&!sameFile(acceptedDirect.defaults.workspaceRoots?.[0],preferred));
     if(!reviewedSetup&&acceptedDirect?.defaults.workingMode==='existing'&&(!configured.workingMode||configured.workingMode==='existing')&&(targetChanged||(configured.connection||project.connection)!==acceptedDirect.defaults.connection||!sameFile(acceptedDirect.file,currentFile)||acceptedDirect.fingerprint!==(currentFile?projectBytes(folder,currentFile):null)))throw Error('Project configuration changed after Working acceptance. Run Set Up Project to review its Working target again.');
     if((!configured.workingMode||configured.workingMode==='existing')&&acceptedDirect?.defaults.workingMode==='existing'&&(!(configured.connection||project.connection)||(configured.connection||project.connection)===acceptedDirect.defaults.connection)&&sameFile(acceptedDirect.file,currentFile)&&acceptedDirect.fingerprint===(currentFile?projectBytes(folder,currentFile):null)){
       const replay={...acceptedDirect.defaults,...configured};
@@ -80,7 +90,11 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
   const projectFor=folder=>(setupBindings.get(folder.uri.toString())?.workspace||workspace).project(folder);
   const packageProbe=(folder,config=configurationFor(folder))=>new NativeSourceProvider({client,config:['git-first','existing'].includes(config.workingMode)?configDto(config):{sourceFormat:'jox'},projectRoot:folder.uri.fsPath});
   async function requireReviewedDiscovery(folder,record){
-    const check=()=>{const file=projectFile(folder),actual=file?projectBytes(folder,file):null;if(record.fingerprint!==undefined&&(!sameFile(record.projectFile,file)||record.fingerprint!==actual))throw Error('Project configuration changed after review (file contents or absence). Run Set Up Project again.');};
+    const check=()=>{
+      const file=projectFile(folder),actual=file?projectBytes(folder,file):null;
+      if(record.fingerprint!==undefined&&(!sameFile(record.projectFile,file)||record.fingerprint!==actual))throw Error('Project configuration changed after review (file contents or absence). Run Set Up Project again.');
+      if(record.sourcePreference&&!isDeepStrictEqual(sourceRootPreference(folder),record.sourcePreference))throw Error('Saved source root changed after review. Run Set Up Project again.');
+    };
     check();
     if(!record.discovery)return;
     const discovery=await discoveredFor(folder,record.discoveryConfig);
@@ -133,7 +147,7 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     return {...target,destination:target.initialization?.destination,config:{installPath:target.working.installPath,
       databasePath:target.source.databasePath,iniPath:target.source.iniPath,server:target.source.server}};
   }
-  async function directCheckoutTargets(folder,{configured,settingsBaseline,reviewedFile,reviewedFingerprint,sourceRoot,schemaPath,schemaFolder}) {
+  async function directCheckoutTargets(folder,{configured,settingsBaseline,reviewedFile,reviewedFingerprint,sourceRoot,schemaPath,schemaFolder,sourcePreference}) {
     const original=reviewedFile?JSON.parse(fs.readFileSync(reviewedFile,'utf8')):{};
     if(original.workingMode==='source-backed')return;
     const present=values=>Object.fromEntries(Object.entries(values).filter(([,value])=>value!==undefined&&value!==''));
@@ -153,8 +167,16 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     if(!configured.installPath||!configured.databasePath){
       const reason=discovery?.report?.error||'';
       if(discovery?.passed!==true&&!/connection.*(?:required|not configured)|No Jade installation|installPath|databasePath/i.test(reason))throw Error(reason||'Native Working configuration discovery failed.');
-      runtime=await detect(folder.uri,undefined,{existingWorking:true,deferSave:true});
+      const {installPath,databasePath,iniPath,server}=configured;
+      runtime=await detect(folder.uri,undefined,{existingWorking:true,deferSave:true,resolved:{installPath,databasePath,iniPath,server}});
       if(!runtime)throw Object.assign(Error('Working connection selection cancelled.'),{cancelled:true});
+      if(runtime.savedInstallPath){
+        const current=JSON.stringify(configDto(configFor(folder)));
+        const expected={...JSON.parse(settingsBaseline),installPath:runtime.savedInstallPath};
+        if(!isDeepStrictEqual(JSON.parse(current),expected))
+          throw Error('Project settings changed during runtime selection. Run Set Up Project again.');
+        settingsBaseline=current;
+      }
       discoveryOverrides={...discoveryOverrides,...present(runtime.settings||runtime)};
       discovery=await discoveredFor(folder,discoveryOverrides);
     }
@@ -173,12 +195,18 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     if(target.checkoutConfigured!==true||target.workingMode!=='existing'||target.source||!target.working?.identity||
       !target.working.databasePath||!['new','existing'].includes(target.workingState)||!Array.isArray(target.sourceRoots)||target.sourceRoots.length!==1)
       throw Error('Update Jade Tools: native setup did not confirm the direct Working database and disk checkout. No backup or extraction was started.');
-    if(capability.initialization!==true||capability.sync!==true||capability.reviewedWorkingSync!==true)
+    if(target.deploymentProvider==='stock'){
+      if(capability.stockJadeGitSetup!==true||capability.reviewedWorkingSync!==true)
+        throw Error('Update Jade Tools: reviewed stock JadeGit setup is unavailable in this CLI package.');
+    }else if(capability.stockJadeGitSetup===true||context.extension?.packageJSON?.jadeNative?.requireStockJadeGitSetup===true){
+      throw Error('Native setup did not confirm stock JadeGit for the reviewed Working database. Restart Extensions and try again.');
+    }else if(capability.initialization!==true||capability.sync!==true||capability.reviewedWorkingSync!==true){
       throw Error('Update Jade Tools: direct Working initialization and reviewed sync are not available in this CLI package.');
+    }
     target.schemaFolder=schemaFolder;
     requireSavedCheckout(folder);
     const selectedProfile=pendingProfiles.get(folder.uri.toString());
-    reviewedRoots.set(target,{sourceRoot,configured,runtime,profileStage:selectedProfile?profilesFor(folder).stage(selectedProfile.name,selectedProfile.previous):undefined,baseline:settingsBaseline,
+    reviewedRoots.set(target,{sourceRoot,sourcePreference,configured,runtime,profileStage:selectedProfile?profilesFor(folder).stage(selectedProfile.name,selectedProfile.previous):undefined,baseline:settingsBaseline,
       discoveryConfig:{...discoveryOverrides,...(configured.connection?{connection:configured.connection}:{})},discovery:JSON.stringify({file:discovery.prepared.configFile||null,config:discovery.prepared.config}),
       providerConfig:configured,runtimeDefaults:Object.fromEntries(Object.entries(configured).filter(([key])=>DIRECT_WORKING_DEFAULTS.includes(key))),explicitProject:!!reviewedFile,
       fingerprint:reviewedFile?reviewedFingerprint:null,projectFile:reviewedFile||null});
@@ -205,10 +233,20 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     if(explicitConfigFor(folder).workingMode!=='git-first'&&(declaredSource||files.length)&&(!projectDeclaration.workingMode||projectDeclaration.workingMode==='existing')){
       const original=projectDeclaration;
       const repositoryRoot=repository?.rootUri?.fsPath||folder.uri.fsPath,layoutRoot=original.workspaceRoots!==undefined&&reviewedFile?path.dirname(reviewedFile):repositoryRoot;
-      const sourceRoot=await require('./checkout-route').selectCheckoutRoot(layoutRoot,original,vscode,{repositoryRoot});
+      let preference=declaredSource?undefined:sourceRootPreference(folder),picked=false;
+      const sourceRoot=await require('./checkout-route').selectCheckoutRoot(layoutRoot,original,vscode,{
+        repositoryRoot,preferredRoot:preference?preferredSourceRoot(folder,preference):undefined,onChoose:()=>{picked=true;}});
       const schemaPath=original.schemaPath??path.relative(repositoryRoot,path.join(sourceRoot,'schemas')).split(path.sep).join('/');
       const schemaFolder=require('./schema-folder').resolveSchemaFolder(repositoryRoot,schemaPath);
-      return directCheckoutTargets(folder,{configured:{...explicitConfigFor(folder)},settingsBaseline,reviewedFile,reviewedFingerprint,sourceRoot,schemaPath,schemaFolder});
+      if(picked){
+        if(vscode.workspace.getWorkspaceFolder(folder.uri)?.uri.toString()!==folder.uri.toString()||
+            !isDeepStrictEqual(sourceRootPreference(folder),preference))throw Error('Saved source settings changed during selection. Run Set Up Project again.');
+        const relative=path.relative(folder.uri.fsPath,sourceRoot).split(path.sep).join('/')||'.';
+        await sourceRootSettings(folder).update('savedSourceRoot',relative,vscode.ConfigurationTarget.WorkspaceFolder);
+        preference=sourceRootPreference(folder);
+        if(preference.value!==relative)throw Error('Saved source settings changed while saving. Run Set Up Project again.');
+      }
+      return directCheckoutTargets(folder,{configured:{...explicitConfigFor(folder)},settingsBaseline,reviewedFile,reviewedFingerprint,sourceRoot,schemaPath,schemaFolder,sourcePreference:preference});
     }
     if(explicitProject||files.length){
       let discovered=await discoveredFor(folder);
@@ -308,6 +346,8 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
   }
   const onboarding=registerWorkspaceOnboarding(vscode,context,{
     jox:true,initialize,targets,checkoutTargets,
+    useOpenProject:folder=>Boolean(projectFile(folder)||preferredSourceRoot(folder)||
+      fs.existsSync(path.join(folder.uri.fsPath,'schemas'))||fs.existsSync(path.join(folder.uri.fsPath,'sources','schemas'))),
     activateCheckout:async(folder,reviewed)=>{
       const key=folder.uri.toString();
       if(workspace.executing)throw Error('Another Jade Working operation is running. Wait for it to finish before setup.');
@@ -398,7 +438,11 @@ function registerJoxProjectSetup(vscode,context,workspace,{client,configFor,dete
     },
     initializeCheckout:(folder,reviewed)=>working(folder,reviewed.workingMode==='existing'?'Reconciling saved checkout with existing Working':'Creating Working from saved JOX',async(project,token,write)=>{
       await requireReviewedCheckout(folder,reviewedRoots.get(reviewed));
-      return project.provider.initializeCheckout({expectedWorkingIdentity:reviewed.working.identity,...(reviewed.workingMode==='existing'?{overwriteWorkingChanges:true}:{})},token,write);
+      return project.provider.initializeCheckout({
+        expectedWorkingIdentity:reviewed.working.identity,
+        ...(reviewed.workingMode==='existing'?{overwriteWorkingChanges:true}:{}),
+        ...(reviewed.deploymentProvider==='stock'?{deploymentProvider:'stock'}:{})
+      },token,write);
     },reviewed.working.databasePath),
     syncCheckout:(folder,reviewed)=>vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'Syncing saved checkout to Working',cancellable:true},
       async(progress,token)=>{

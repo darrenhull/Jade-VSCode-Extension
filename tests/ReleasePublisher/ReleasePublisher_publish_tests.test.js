@@ -2,9 +2,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {ReleasePublisher}=require('../../scripts/ReleasePublisher.cjs');
 const sha='a'.repeat(40),other='b'.repeat(40);
-function fixture(t,{existing,tagSha,approved=true,publishedApproved=true,missingPublished=false,tamperedPublished=false}={}){
+function fixture(t,{existing,tagSha,approved=true,publishedApproved=true,missingPublished=false,tamperedPublished=false,version='1.2.3',jadeReleaseChannel,extensionVersion=version}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jade-release-publisher-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({version:'1.2.3'}));fs.mkdirSync(path.join(root,'release'));
+ fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({version,jadeReleaseChannel}));fs.mkdirSync(path.join(root,'release'));
+ if(jadeReleaseChannel){fs.mkdirSync(path.join(root,'extension'));fs.writeFileSync(path.join(root,'extension/package.json'),JSON.stringify({version:extensionVersion}));}
  fs.writeFileSync(path.join(root,'release','product.zip'),'verified artifact');
  fs.writeFileSync(path.join(root,'release','SHA256SUMS'),crypto.createHash('sha256').update('verified artifact').digest('hex')+'  product.zip\n');
  const calls=[];
@@ -22,6 +23,30 @@ test('rejects mismatched tags, unreviewed commits and altered assets before publ
  const mismatch=fixture(t,{tagSha:other});assert.throws(()=>mismatch.publisher.publish({repository:'darrenhull/Jade-Local-MCP',sha}),/tag.*commit/i);
  const unreviewed=fixture(t,{approved:false});assert.throws(()=>unreviewed.publisher.publish({repository:'darrenhull/Jade-Local-MCP',sha}),/approved main/i);
  const corrupt=fixture(t);fs.writeFileSync(path.join(corrupt.root,'release/product.zip'),'altered');assert.throws(()=>corrupt.publisher.publish({repository:'darrenhull/Jade-Local-MCP',sha}),/checksum/i);assert.equal(corrupt.calls.some(c=>c.args[0]==='release'),false);
+});
+
+test('publishes a reviewed alpha as a prerelease without overriding latest stable',t=>{
+ const version='1.2.4-alpha.1',f=fixture(t,{version,jadeReleaseChannel:'alpha'});
+ const result=f.publisher.publish({repository:'darrenhull/Jade-VSCode-Extension',sha,tag:'v'+version});
+ assert.equal(result.tag,'v'+version);
+ const create=f.calls.find(c=>c.args[1]==='create').args;
+ const finalize=f.calls.find(c=>c.args.includes('--draft=false')).args;
+ assert.ok(create.includes('--prerelease'));
+ assert.ok(finalize.includes('--prerelease')&&finalize.includes('--latest=false'));
+ assert.ok(!finalize.includes('--latest'));
+});
+
+test('refuses accidental alpha, another consumer and mismatched extension metadata',t=>{
+ const version='1.2.4-alpha.1';
+ for(const [options,repository] of [
+  [{version},'darrenhull/Jade-VSCode-Extension'],
+  [{version,jadeReleaseChannel:'alpha'},'darrenhull/Jade-Local-MCP'],
+  [{version,jadeReleaseChannel:'alpha',extensionVersion:'1.2.3'},'darrenhull/Jade-VSCode-Extension'],
+ ]){
+  const f=fixture(t,options);
+  assert.throws(()=>f.publisher.publish({repository,sha}),/version|alpha/i);
+  assert.equal(f.calls.length,0);
+ }
 });
 
 test('published versions are skipped only after approved tag and existing assets are verified',t=>{for(const options of [{publishedApproved:false},{missingPublished:true},{tamperedPublished:true}]){const f=fixture(t,{existing:{draft:false,target_commitish:other},tagSha:other,...options});assert.throws(()=>f.publisher.publish({repository:'darrenhull/Jade-Local-MCP',sha}),/approved main|missing|checksum/i);assert.equal(f.calls.some(c=>c.args[1]==='upload'||c.args[1]==='edit'),false);}});

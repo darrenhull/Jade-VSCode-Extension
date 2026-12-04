@@ -25,6 +25,11 @@ test('opens native inspection through the existing shared service and reuses the
   await transport.request('catalog', {includeSystem:false}); assert.equal(f.calls.length, 1);
   await transport.request('catalog', {includeSystem:false}); assert.equal(f.calls.length, 2);
   await transport.request('object', {oid:'9002.1'}); assert.equal(f.calls[2].body.args.oid, '9002.1');
+  const selected={oid:'9002.1',schema:'Pets',name:'Fish',snapshotId:'working-snapshot',limit:100};
+  await transport.request('hierarchy', selected);
+  assert.equal(f.calls[3].command, 'inspect.hierarchy');
+  assert.equal(f.calls[3].body.target, 'working');
+  assert.deepEqual(f.calls[3].body.args, {...selected,connectionEpoch:'working-1'});
   assert.equal(new Set(f.calls.map(call=>call.body.sessionId)).size, 1);
  } finally {await transport.stop();}
  assert.equal(f.calls.at(-1).command, 'inspect.close');

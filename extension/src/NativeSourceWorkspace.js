@@ -7,6 +7,7 @@ const { configDto } = require('./cli-client');
 const { isManagedProjectPath } = require('./source-index-scope');
 const { NativeSourceProvider } = require('./NativeSourceProvider');
 const { JadeSourceFileSystemProvider } = require('./JadeSourceFileSystemProvider');
+const { locateSelectedJoxClass, loadSelectedJoxClass } = require('./selected-jox-class');
 
 function sourceContains(root, file) {
   const relative = path.relative(root, file);
@@ -328,11 +329,15 @@ class NativeSourceWorkspace {
     return { project, document: project.files.binding(uri) };
   }
 
-  async findClass(name, schema, projectRoot) {
+  sourceFolder(projectRoot) {
     const key = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
     const folders = this.folders().filter(folder => !projectRoot || folder.uri.toString() === projectRoot || key(folder.uri.fsPath) === key(projectRoot));
     if (folders.length !== 1) throw Error('Choose the originating Jade project before opening source.');
-    const project = await this.ensurePrepared(folders[0]);
+    return folders[0];
+  }
+
+  async findClass(name, schema, projectRoot) {
+    const project = await this.ensurePrepared(this.sourceFolder(projectRoot));
     const page = await project.provider.query({ kind: 'type', qualifiedName: { schema, type: name }, offset: 0, limit: 100 });
     const matches = page.items.filter(entity => entity.qualifiedName?.type === name && entity.qualifiedName?.schema === schema);
     if (matches.length > 1) throw Error('Several native declarations share this display name. Select the exact declaration in Object Explorer.');
@@ -340,11 +345,35 @@ class NativeSourceWorkspace {
   }
 
   async sourceContext({ projectRoot, schema, className }) {
-    const row = await this.findClass(className, schema, projectRoot);
-    if (!row) return { available: false, reason: 'No matching saved source was returned by the native provider.' };
-    const uri = await row.project.files.open(row.entity.id);
-    return { available: true, file: uri.toString(), dirty: (this.vscode.workspace.textDocuments || [])
-      .some(document => document.uri.toString() === uri.toString() && document.isDirty) };
+    const folder = this.sourceFolder(projectRoot);
+    const file = await locateSelectedJoxClass(folder.uri.fsPath, this.projectConfiguration(folder), { schema, name: className });
+    if (!file) return { available: false, reason: 'No matching saved JOX class was found.' };
+    const uri = this.vscode.Uri.file(file).toString();
+    const records = this.projects.get(folder.uri.toString())?.files.documents;
+    const dirty = (this.vscode.workspace.textDocuments || []).some(document => {
+      if (!document.isDirty) return false;
+      const key = document.uri.toString();
+      if (key === uri) return true;
+      const name = records?.get(key)?.document.entity?.qualifiedName;
+      return name?.schema === schema && name?.type === className;
+    });
+    return { available: true, file: uri, dirty };
+  }
+
+  async openInspectedClass({ projectRoot, schema, className }) {
+    const folder = this.sourceFolder(projectRoot);
+    let source;
+    try {
+      source = await loadSelectedJoxClass(folder.uri.fsPath, this.projectConfiguration(folder), { schema, name: className });
+    } catch (error) {
+      if (['JADE_SELECTED_SAVED_CLASS_MISSING', 'ENOENT', 'ENOTDIR'].includes(error.code))
+        return { opened: false, reason: 'No matching saved JOX class was found.' };
+      throw error;
+    }
+    const uri = this.vscode.Uri.file(source.file);
+    const document = await this.vscode.workspace.openTextDocument(uri);
+    await this.vscode.window.showTextDocument(document, { preview: false });
+    return { opened: true, uri: uri.toString() };
   }
 
   async open(project, entityId, token, options = {}) {
@@ -413,8 +442,30 @@ class NativeSourceWorkspace {
   }
 
   async executeBatch(project, command, operations, options) {
-    return this.withExecution(project, options, () => project.provider.executeBatch(command, operations, options),
+    return this.withExecution(project, options, () => project.provider.executeBatch(command, operations, this.workingReview(project, options)),
       () => operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } })));
+  }
+
+  async applyWorkingChanges(project, options) {
+    return this.withExecution(project, { ...options, requireSavedEditors: true },
+      () => project.provider.applyWorkingChanges(this.workingReview(project, options)));
+  }
+
+  workingReview(project, options) {
+    if (!options?.reviewWorkingChanges) return options;
+    return { ...options, reviewWorkingChanges: async proposal => {
+      if (!await options.reviewWorkingChanges(proposal)) return false;
+      if (!options.token?.isCancellationRequested) this.assertWorkingApplySourcesClean(project);
+      return true;
+    } };
+  }
+
+  assertWorkingApplySourcesClean(project) {
+    this.assertCleanRawJox(project);
+    for (const document of this.vscode.workspace.textDocuments || []) {
+      if (document.uri.scheme === 'jade-source' && document.isDirty && project.files.documents.has(document.uri.toString()))
+        throw Error('Save the source document and rerun before applying reviewed Working changes.');
+    }
   }
 
   releaseExecution() {
@@ -434,7 +485,8 @@ class NativeSourceWorkspace {
       await this.beforeOperation?.();
       if (cancelled()) return cancellation();
       this.project(project.folder);
-      await this.saveDirty(project, options?.token);
+      if (options?.requireSavedEditors) this.assertWorkingApplySourcesClean(project);
+      else await this.saveDirty(project, options?.token);
       return await operation();
     } finally {
       this.releaseExecution();

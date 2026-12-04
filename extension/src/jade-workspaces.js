@@ -8,7 +8,7 @@ const {ScratchPadMarkdown}=require('./ScratchPadMarkdown');
 const {ScratchPadFailures}=require('./ScratchPadFailures');
 const {ScratchPadProgress}=require('./ScratchPadProgress');
 const {NotebookCopilotSetup}=require('./NotebookCopilotSetup');
-const {diagnosticLocation}=require('./compiler-diagnostic-presentation');
+const {diagnosticLocation,workingCompilerErrorLines}=require('./compiler-diagnostic-presentation');
 const notebookType='jade-workspace';
 
 async function runSequential(cells,execute) {
@@ -34,6 +34,7 @@ function resultText(result) {
       if(location&&diagnostic.line!==undefined){location+=':'+diagnostic.line;if(diagnostic.column!==undefined)location+=':'+diagnostic.column;}
       parts.push((code===undefined?'Jade':('Jade '+code))+': '+(diagnostic.message||'Native Jade compilation failed.')+(location?'\n'+location:''));
     }
+    parts.push(...workingCompilerErrorLines(report));
     if(!report.error&&!report.diagnostics?.length)parts.push('Native execution failed (Jade '+result.code+').');
   }
   return parts.join('\n');
@@ -45,12 +46,12 @@ function notebookOutputs(vscode,result,schema,elapsed) {
   return outputs;
 }
 
-function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,beforeOperation,afterOperation,prepareSource}) {
+function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,beforeOperation,afterOperation,prepareSource,reviewWorkingChanges}) {
   const output=vscode.window.createOutputChannel('Scratch Pad');
   const diagnostics=vscode.languages.createDiagnosticCollection('jade-workspace');
   const changes=new vscode.EventEmitter(),history=new WorkspaceRunHistory(),diagnosticState=new WorkspaceDiagnostics(),failures=new ScratchPadFailures();
   const sourceContext=new WorkspaceContext({workspace:vscode.workspace,pickFolder:()=>vscode.window.showWorkspaceFolderPick({placeHolder:'Choose the project and Jade connection for this Scratch Pad'})});
-  const runner=new JadeWorkspaceRunner({client,configFor:async document=>configFor(document,await sourceContext.resolve(document.uri)),beforeOperation,afterOperation,prepareSource}),plainSchemas=new Map();
+  const runner=new JadeWorkspaceRunner({client,configFor:async document=>configFor(document,await sourceContext.resolve(document.uri)),beforeOperation,afterOperation,prepareSource,reviewWorkingChanges}),plainSchemas=new Map();
   function progressReporter(progress,started){
     let stage;
     return value=>{
@@ -71,13 +72,23 @@ function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,befor
     },
     serializeNotebook(data) {return encodeNotebook({schema:data.metadata?.schema,cells:data.cells.map(cell=>({kind:cell.kind===vscode.NotebookCellKind.Markup?'markdown':'code',text:cell.value}))});}
   };
-  function notebookOf(value){return value?.notebookType===notebookType?value:value?.notebook||value?.notebookEditor?.notebook||vscode.window.activeNotebookEditor?.notebook;}
+  function notebookOf(value) {
+    if (typeof value === 'string')
+      return vscode.workspace.notebookDocuments?.find(document => document.notebookType === notebookType && document.uri.toString() === value);
+    const notebook = value?.notebookType === notebookType ? value : value?.notebook || value?.notebookEditor?.notebook;
+    return notebook?.notebookType === notebookType ? notebook : vscode.window.activeNotebookEditor?.notebook;
+  }
   async function selectSchema(notebook,resource) {
     if(!resource)throw Error('Open a Scratch Pad or Jade file before choosing a schema.');
     const scope=await sourceContext.resolve(resource);
-    const choices=(await schemaChoices(scope)).filter(choice=>!['RootSchema','JadeSchema'].includes(choice.name||choice));
-    const options=choices.map(choice=>({label:choice.name||choice,description:choice.parent?'subschema of '+choice.parent:undefined}));
-    options.push({label:'$(edit) Enter schema name…',manual:true});
+    const options = Promise.resolve().then(() => schemaChoices(scope)).catch(error => {
+      output.appendLine('Could not list Scratch Pad schemas: ' + error.message);
+      return [];
+    }).then(choices => [
+      ...choices.filter(choice => !['RootSchema', 'JadeSchema'].includes(choice.name || choice))
+        .map(choice => ({ label: choice.name || choice, description: choice.parent ? 'subschema of ' + choice.parent : undefined })),
+      { label: '$(edit) Enter schema name…', manual: true }
+    ]);
     const picked=await vscode.window.showQuickPick(options,{title:'Scratch Pad · Working database',placeHolder:'Choose the schema whose saved local definitions this code uses',matchOnDescription:true});
     if(!picked)return;
     const schema=picked.manual?await vscode.window.showInputBox({title:'Scratch Pad schema',prompt:'Existing user schema name',validateInput:value=>/^[A-Za-z_]\w*$/.test(value)&&!['RootSchema','JadeSchema'].includes(value)?undefined:'Enter an existing user schema name.'}):picked.label;
@@ -139,7 +150,12 @@ function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,befor
     let schema=notebook.metadata.schema;
     return runSequential(cells,async cell=>{
       if(cell.kind===vscode.NotebookCellKind.Markup)return markdown.preview(cell);
-      schema=schema||await selectSchema(notebook,notebook.uri);if(!schema)return {passed:false,cancelled:true};
+      try { schema ||= await selectSchema(notebook, notebook.uri); }
+      catch (error) {
+        void vscode.window.showErrorMessage(error.message);
+        return { passed: false, error: error.message };
+      }
+      if(!schema)return {passed:false,cancelled:true};
       return runCell(cell,schema);
     });
   };
@@ -202,7 +218,7 @@ function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,befor
       copilot.command={command:'jadeNative.editScratchPadWithCopilot',title:'Edit existing cell with Copilot',arguments:[cell]};copilot.tooltip='Edit this existing cell with Copilot (Ctrl+I). Does not add or run a cell.';
       if(cell.kind===vscode.NotebookCellKind.Markup)return [copilot];
       const status=new vscode.NotebookCellStatusBarItem('$(database) Working · '+(cell.notebook.metadata.schema||'Choose schema'),vscode.NotebookCellStatusBarAlignment.Right);
-      status.command={command:'jadeNative.selectWorkspaceSchema',title:'Select schema',arguments:[cell.notebook]};status.tooltip='Native execution in the private Working database. Each run starts with fresh local variables; committed Working data can survive runs.';
+      status.command={command:'jadeNative.selectWorkspaceSchema',title:'Select schema',arguments:[cell.notebook.uri.toString()]};status.tooltip='Native execution in the private Working database. Each run starts with fresh local variables; committed Working data can survive runs.';
       const items=[copilot,status],failure=failures.get(cell.document,cell.notebook.metadata.schema);
       if(failure){const fix=new vscode.NotebookCellStatusBarItem('$(sparkle) Fix with Copilot',vscode.NotebookCellStatusBarAlignment.Left);fix.command={command:'jadeNative.fixScratchPadWithCopilot',title:'Fix this failed cell with Copilot',arguments:[cell]};fix.tooltip='Give Copilot the latest native Jade '+failure.code+' error, schema and entire current cell. Review its proposal; nothing is run or published.';items.unshift(fix);}
       if(history.pair(cell.document.uri.toString())){const diff=new vscode.NotebookCellStatusBarItem('$(diff) Compare previous run',vscode.NotebookCellStatusBarAlignment.Left);diff.command={command:'jadeNative.compareWorkspaceRuns',title:'Compare exact executed source and output',arguments:[cell]};items.push(diff);}return items;
@@ -216,7 +232,7 @@ function registerWorkspaces(vscode,context,{client,configFor,schemaChoices,befor
     vscode.commands.registerCommand('jadeNative.runWorkspace',safe(options=>runEditor(false,options?.schema))),
     vscode.commands.registerCommand('jadeNative.runWorkspaceSelection',safe(options=>runEditor(true,options?.schema))),
     vscode.commands.registerCommand('jadeNative.scratchpadCompileInfo',()=>{void vscode.window.showInformationMessage('Scratch Pad code is compiled when you choose Run. F5 does not execute it. Class files still use F5 for compile-only checks.');return {compiled:false,executed:false};}),
-    vscode.commands.registerCommand('jadeNative.selectWorkspaceSchema',safe(value=>{const notebook=notebookOf(value);return selectSchema(notebook,notebook?.uri||vscode.window.activeTextEditor?.document.uri);})),
+    vscode.commands.registerCommand('jadeNative.selectWorkspaceSchema',safe(value=>{const notebook=notebookOf(value);if(typeof value==='string'&&!notebook)throw Error('The selected Scratch Pad is closed.');return selectSchema(notebook,notebook?.uri||vscode.window.activeTextEditor?.document.uri);})),
     vscode.commands.registerCommand('jadeNative.compareWorkspaceRuns',safe(compare)),
     {dispose:()=>{history.clear();plainSchemas.clear();diagnosticState.clear();sourceContext.clear();failures.clear();}}
   );

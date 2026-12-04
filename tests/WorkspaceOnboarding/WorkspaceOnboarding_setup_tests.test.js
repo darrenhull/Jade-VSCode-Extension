@@ -10,6 +10,12 @@ function fixture(t,{picks=[],warnings=[],inputs=[],folderOpen=true,git=true,init
  const controller=registerWorkspaceOnboarding(vscode,context,services);return{root,folder,uri,vscode,context,api,services,controller,calls,logs,state,commands};
 }
 test('existing project delegates initialization and reports Working not prepared',async t=>{const f=fixture(t,{picks:['folder','existing','later']});const result=await f.controller.setup();assert.equal(result.configurationReady,true);assert.equal(result.workingPrepared,false);assert.equal(f.calls.filter(c=>c[0]==='initialize').length,1);assert.equal(f.calls.filter(c=>['working','extract','pull'].includes(c[0])).length,0);});
+test('Setup logs the running extension version before asking for a project',async t=>{
+ const f=fixture(t);
+ f.context.extension={packageJSON:{version:'0.23.21-alpha.5'}};
+ assert.equal((await f.controller.setup()).cancelled,true);
+ assert.match(f.logs[0],/Running Jade Tools extension 0\.23\.21-alpha\.5/);
+});
 test('configured Git-first onboarding reviews saved JOX and never initializes Git or extracts Source',async t=>{
  const f=fixture(t,{warnings:['Create Working from checkout']});
  const source=path.join(f.root,'sources'),working={identity:'native-review',databasePath:path.join(f.root,'private','system'),installPath:'C:/Jade'};
@@ -250,6 +256,9 @@ function completeJoxFixture(t,{configured=false,cancelDetect=false,cancelReview=
  const collection=()=>{const values=new Map();return{add:item=>values.set(item.id,item),replace:items=>{values.clear();for(const item of items)values.set(item.id,item);},forEach:fn=>values.forEach(fn),get:id=>values.get(id),get size(){return values.size;}};};
  const controller={items:collection(),createTestItem:(id,label)=>({id,label,children:collection()}),createRunProfile(){},dispose(){}};
  f.vscode.EventEmitter=Emitter;f.vscode.TestRunProfileKind={Run:1};f.vscode.tests={createTestController:()=>controller};f.vscode.window.createTreeView=()=>({dispose(){}});
+ f.vscode.workspace.registerFileSystemProvider=()=>({dispose(){}});
+ f.vscode.window.registerCustomEditorProvider=()=>({dispose(){}});
+ f.vscode.Uri.from=parts=>({...parts,toString:()=>parts.scheme+':'+parts.path+'?'+parts.query});
  f.vscode.window.withProgress=async(options,run)=>run({report(){}},{isCancellationRequested:cancelWorking&&/Creating Working/.test(options.title),onCancellationRequested:()=>({dispose(){}})});
  const settings={installPath:'C:/Chosen Jade',databasePath:'C:/Chosen Source/system',iniPath:'C:/Chosen Source/source.ini',server:'singleUser'};
  const capabilities={id:'jox',catalogue:true,initialization:true,nativeTests:true,projectionRead:true,projectionEdit:true,documentReopen:true};
@@ -394,4 +403,27 @@ test('capture-only checkout setup finishes without preparing semantic views or o
  assert.equal(result.completed,true,JSON.stringify(result));assert.equal(result.workingPrepared,true);
  assert.equal(result.viewsReady,false);assert.equal(result.semanticPreparationRequired,true);
  assert.ok(f.logs.some(line=>/on demand|when.*Object Explorer|prepared when/i.test(line)));
+});
+
+for(const [stockOutcome,pendingChangesCheck] of [['retried','completed'],['unchanged','completed'],['retried','unavailable']])
+test('recovered stock setup handles '+stockOutcome+' with '+pendingChangesCheck+' changes check without extra work',async t=>{
+ const f=partialProjectionSetup(t),calls=[];
+ Object.assign(f.services,{
+  initializeCheckout:async()=>{
+   calls.push('recover');
+   return{sourceCapture:{provider:'jox',projectId:'project',snapshotHash:'a'.repeat(64)},semanticPreparationRequired:true,
+    report:{stockOutcome,resumedDeployment:true,pendingChanges:true,pendingChangesCheck}};
+  },
+  commitCheckout:async()=>calls.push('accept'),
+  syncCheckout:async()=>assert.fail('Recovery must not apply newer saved changes'),
+  refreshProject:async()=>assert.fail('Recovery must not prepare source views'),
+  openExplorer:async()=>assert.fail('Recovery must not open Object Explorer')});
+ const result=await f.controller.setup(f.folder.uri);
+ assert.equal(result.passed,true);assert.equal(result.workingPrepared,true);
+ assert.equal(result.sourceReady,false);assert.equal(result.viewsReady,false);
+ const confirmed=pendingChangesCheck==='completed';
+ assert.equal(result.pendingChanges,confirmed?true:undefined);assert.deepEqual(calls,['recover','accept']);
+ assert.ok(f.logs.some(line=>(confirmed?/recovered.*newer saved changes.*review/i:/recovered.*could not verify/i).test(line)));
+ assert.equal(f.calls.some(call=>call[0]==='warning'&&/recovered/i.test(call[1])),confirmed);
+ assert.ok(!f.logs.some(line=>/Working is ready/.test(line)));
 });

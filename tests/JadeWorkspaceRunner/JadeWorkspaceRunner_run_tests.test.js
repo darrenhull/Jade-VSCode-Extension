@@ -14,6 +14,53 @@ test('edits during native execution mark results stale instead of mapping errors
  const operation=runner.run({document:doc,schema:'Pets'});while(!finish)await new Promise(resolve=>setImmediate(resolve));doc.version++;
  finish({code:6027,passed:false,report:{diagnostics:[{position:6,length:4}]}});assert.equal((await operation).stale,true);
 });
+test('accepted Working change review reuses the immutable original Scratch cell',async()=>{
+ const doc=document(),calls=[],reviews=[],stale={passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+  canApplyWorkingChanges:true,workingIdentity:'working-id',savedCheckoutIdentity:'saved-id',
+  blockingPaths:['schemas/Pets/types/Fish.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+ const runner=new JadeWorkspaceRunner({client:{request(command,body){calls.push({command,body});return {id:calls.length,promise:Promise.resolve(calls.length===1?stale:{passed:true,code:0,report:{executed:true}})};}},
+  configFor:async()=>({schema:'Pets'}),reviewWorkingChanges:async proposal=>{reviews.push(proposal);return true;}});
+ const result=await runner.run({document:doc});
+ assert.equal(result.passed,true);
+ assert.deepEqual(reviews[0].paths,stale.report.blockingPaths);
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[1].body,{...calls[0].body,applySavedWorkingChanges:true,expectedWorkingIdentity:'working-id',expectedSavedCheckoutIdentity:'saved-id'});
+});
+test('changing a Scratch cell during review prevents apply and preserves the original snapshot',async()=>{
+ const doc=document(),calls=[],stale={passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+  canApplyWorkingChanges:true,workingIdentity:'working-id',savedCheckoutIdentity:'saved-id',
+  blockingPaths:['schemas/Pets/types/Fish.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+ const runner=new JadeWorkspaceRunner({
+  client:{request(command){calls.push(command);return{id:1,promise:Promise.resolve(stale)};}},
+  configFor:async()=>({schema:'Pets'}),reviewWorkingChanges:async()=>{doc.version++;return true;}
+ });
+ const result=await runner.run({document:doc});
+ assert.equal(result.stale,true);
+ assert.equal(result.report.executionAttempted,false);
+ assert.match(result.report.error,/source changed during review/);
+ assert.deepEqual(calls,['workspace.run']);
+});
+test('Scratch Stop during review releases the lease without cancelling a completed request or applying late consent',async()=>{
+ const doc=document(),token=cancellation(),calls=[],stale={passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+  canApplyWorkingChanges:true,workingIdentity:'working-id',savedCheckoutIdentity:'saved-id',
+  blockingPaths:['schemas/Pets/types/Fish.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+ let ready,accept,acquired=true;
+ const entered=new Promise(resolve=>ready=resolve);
+ const runner=new JadeWorkspaceRunner({
+  client:{request(command){calls.push(command);return{id:1,promise:Promise.resolve(stale)};}},
+  configFor:async()=>({schema:'Pets'}),reviewWorkingChanges:()=>new Promise(resolve=>{accept=resolve;ready();}),
+  afterOperation:()=>{acquired=false;}
+ });
+ const run=runner.run({document:doc,token});
+ await entered;
+ token.cancel();
+ const result=await run;
+ accept(true);
+ assert.equal(result.cancelled,true);
+ assert.equal(result.report.executionAttempted,false);
+ assert.equal(acquired,false);
+ assert.deepEqual(calls,['workspace.run']);
+});
 test('cancellation targets only its owned request and queued cancelled cells never call native code',async()=>{
  const calls=[],token=cancellation();let finish;
  const runner=new JadeWorkspaceRunner({client:{request(command,body){calls.push({command,body});return command==='cancel'?{id:2,promise:Promise.resolve({passed:true})}:{id:9,promise:new Promise(resolve=>finish=resolve)};}},configFor:async()=>({schema:'Pets'})});

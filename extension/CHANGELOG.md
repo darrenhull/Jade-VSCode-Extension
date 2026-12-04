@@ -1,3 +1,40 @@
+# 0.23.21 - Edit saved Jade methods inline
+
+- Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.
+- Open Scratch Pad from Jade Tools. Choose its schema directly from the saved project without preparing the source index.
+- Discover tests directly from saved JOX in test schemas without starting a source cache rebuild. Running a test resolves its native identity in the selected project.
+- Review and apply saved changes to a linked Working database from Jade Tools. When saved changes block a test or Scratch Pad run, apply them after review and continue the requested run.
+- Check saved changes in the Jade sidebar. Open a diff for an added, modified, or deleted JOX file when Working has a verified local Git baseline.
+- With Jade CLI 0.11.19, recover an interrupted stock Working deployment at its recorded revision. Review any newer saved changes before applying them. Setup output reports available timings for database open, deployment, verification, and native loading and reorganisation.
+- With a CLI that supports test profiling, right-click a single Jade test and choose **Profile This Test**. Sort by calls or elapsed time and open a profiled method in Class Workspace. Help icons explain self and inclusive time.
+- Bundle the published Jade CLI 0.11.19.
+
+# 0.23.21-alpha.24 - Edit Working class members in VS Code
+
+- Open the selected saved JOX declaration in the normal VS Code editor. Use installed inline suggestions or choose Edit with Copilot to start inline chat without submitting a prompt.
+- Locate saved declarations in the class's declaring schema when Working exposes the class through another schema. Database-only declarations remain read-only.
+- Inspect native instance values and open their saved class source without preparing the full checkout catalogue.
+- Use the available editor width in Class Workspace. The member picker remains available in narrow editor groups.
+
+# 0.23.21-alpha.23 - Browse Working class inheritance
+
+- Expand a class to see its own declarations. The tree uses saved JOX when the file exists and deployed read-only metadata when it is missing.
+- See the complete class hierarchy, including ancestors available only in Working, through the existing read-only connection. Native result pages are reused for the current snapshot while edits saved to the declaring JOX refresh the source preview.
+
+# 0.23.21-alpha.21 - Browse deployed Working classes
+
+Object Explorer uses the existing read-only Database Objects connection to show deployed Working schemas. Expand a schema to load its class page. Connect explicitly when Working is disconnected.
+
+Selecting a deployed class opens its saved JOX class, if present. Source search and tests continue to use saved source.
+
+Object Explorer search loads classes only for the selected Working schema. The Class Workspace can read saved superclass files to show inherited members. Returning from the saved class view focuses Object Explorer.
+
+# 0.23.21-alpha.20 - Faster Working database catalogue
+
+Database Objects loads the Working database schema list without reading every class first. Expanding a schema loads classes for that schema through the same read-only inspection connection. Database Objects continues to use its existing connection and sign-on controls.
+
+Set Up Project continues to use installed stock JadeGit to apply and verify saved JOX changes. The saved-source Classes view remains separate from deployed database metadata.
+
 # 0.23.20 - Jade CLI 0.11.15
 
 - Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15) for local Jade operations.

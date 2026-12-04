@@ -2,6 +2,7 @@
 const { EventEmitter } = require("node:events");
 const commands = new Set([
   "catalog",
+  "hierarchy",
   "instances",
   "object",
   "collection",

@@ -25,6 +25,49 @@ test('registered Database Objects connects through a bounded probe and schema di
   assert.equal(n.calls.every(x=>x.view==='schemas'),true,'Connect must not transfer class rows');
  }finally{await f.cleanup();}
 });
+test('Object Explorer borrows the scoped Working catalogue without another connection or first-page request',async()=>{
+ const n=nativeCatalogue(),f=setup({catalogHandler:n.handler,closeAutomatically:true});
+ const folder=f.vscode.workspace.workspaceFolders[0];
+ let changes=0;
+ const watch=f.controller.onDidChangeCatalogue(()=>changes++);
+ try{
+  assert.equal(await f.controller.hasWorkingConfiguration(folder),true);
+  assert.equal(f.controller.workingCatalogue(folder),undefined);
+  assert.equal(f.clients.length,0);
+  assert.deepEqual(f.prompts,[]);
+  await f.controller.connectWorkingProject(folder.uri.fsPath, f.config);
+  const binding=f.controller.workingCatalogue(folder);
+  assert.ok(binding?.isCurrent());
+  assert.equal(f.controller.workingCatalogue({uri:f.vscode.Uri.file('C:/different-project')}),undefined);
+  const requestCount=n.calls.length;
+  assert.deepEqual((await binding.schemas(0)).rows.map(row=>row.name),['Empty','Pets']);
+  assert.equal(n.calls.length,requestCount,'Borrow the current Database Objects schema page');
+  await binding.schemas(100);
+  const afterOlderPage=n.calls.length;
+  await f.controller.workingCatalogue(folder).schemas(100);
+  assert.equal(n.calls.length,afterOlderPage,'Remember a browsed schema page for the same native catalogue');
+  const page=await binding.classes('Pets',0);
+  assert.equal(page.items[0].name,'Fish000');
+  assert.equal(n.calls.filter(row=>row.view==='classes').length,1);
+  const schema=(await f.controller.provider.getChildren()).find(row=>row.name==='Pets');
+  await f.controller.provider.getChildren(schema);
+  assert.equal(n.calls.filter(row=>row.view==='classes').length,1,'Both trees use the same class page cache');
+  await assert.rejects(binding.searchClasses(undefined,{query:'Fish'}),/choose.*schema/i);
+  const searched=await binding.searchClasses('Pets',{query:'Fish259'});
+  assert.equal(searched.items[0].name,'Fish259');
+  assert.deepEqual(n.calls.at(-1),{schema:'Pets',query:'Fish259',offset:0,limit:100,view:'classes',snapshotId:'snapshot-A',includeSystem:false});
+  assert.ok(n.calls.filter(row=>row.view==='classes').every(row=>row.schema==='Pets'));
+  assert.equal(f.clients.length,1);
+  assert.ok(changes>0);
+  n.replace();
+  await binding.refresh();
+  assert.equal(binding.isCurrent(),false);
+  assert.equal(await binding.classes('Pets',100),undefined);
+  assert.equal(f.clients.length,1);
+  await f.controller.releaseForOperation();
+  assert.equal(f.controller.workingCatalogue(folder),undefined);
+ }finally{watch.dispose();await f.cleanup();}
+});
 test('tree paging asks native for only the requested class page and reaches the final row',async()=>{
  const n=nativeCatalogue(),f=setup({catalogHandler:n.handler,closeAutomatically:true});
  try{
@@ -145,5 +188,65 @@ test('failed explicit native refresh clears catalogue loading and shows its orig
   await f.commands.get('jadeNative.refreshObjects')();
   assert.equal(f.controller.classCatalogue.snapshot().loading,false,'A failed refresh must not keep spinning indefinitely');
   assert.ok(panel.messages.some(x=>x.command==='error'&&/Update.*Jade CLI/.test(x.message)));
+ }finally{await f.cleanup();}
+});
+
+test('Working hierarchy uses the exact selected class and same read-only session, and rejects late snapshots',async()=>{
+ const n=nativeCatalogue(),f=setup({catalogHandler:n.handler,closeAutomatically:true});
+ try{
+  const folder=f.vscode.workspace.workspaceFolders[0];
+  await f.controller.connectWorkingProject(folder.uri.fsPath,f.config);
+  const binding=f.controller.workingCatalogue(folder);
+  const selected=(await binding.classes('Pets',0)).items[0];
+  const leaf={oid:selected.oid,schema:'Pets',name:'Fish000',superclassOid:'9002.10',system:false};
+  const parent={oid:'9002.10',schema:'JadeSchema',name:'Object',superclassOid:null,system:true};
+  const response={hierarchyVersion:1,readOnly:true,snapshotId:'snapshot-A',classes:[leaf,parent],
+    members:{ownerOid:parent.oid,offset:0,limit:25,total:1,nextOffset:null,rows:[{oid:'9002.30',name:'getOid',kind:'method',ownerOid:parent.oid,ownerSchema:parent.schema,ownerName:parent.name}]}};
+  const requests=[],original=f.clients[0].request;
+  let defer=false,release,badLeaf=false;
+  f.clients[0].request=async(command,args)=>{
+   if(command!=='hierarchy') return original(command,args);
+   requests.push(args);
+   if(defer)await new Promise(resolve=>release=resolve);
+   return badLeaf?{...response,classes:[{...leaf,schema:'Other'},parent]}:response;
+  };
+  const filter={ownerOid:parent.oid,kind:'method',offset:0,limit:25};
+  assert.deepEqual(await binding.hierarchy(selected,filter),response);
+  assert.deepEqual(requests,[{oid:selected.oid,schema:'Pets',name:'Fish000',snapshotId:'snapshot-A',...filter}]);
+  assert.equal(f.clients.length,1);
+  await assert.rejects(binding.hierarchy({...selected,catalogueSnapshot:'different'}),/snapshot|changed/i);
+  await assert.rejects(binding.hierarchy(selected,{limit:101}),/page/i);
+  assert.deepEqual(await f.controller.workingCatalogue(folder).hierarchy(selected,filter),response);
+  assert.equal(requests.length,1,'Repeated pages reuse the live Working snapshot across consumers');
+  const uncached={...filter,kind:'constant'};
+  badLeaf=true;
+  await assert.rejects(binding.hierarchy(selected,uncached),/identity/i);
+  badLeaf=false;defer=true;
+  const pending=binding.hierarchy(selected,uncached);
+  const rejected=assert.rejects(pending,/changed|snapshot/i);
+  await new Promise(resolve=>setImmediate(resolve));
+  n.replace();await binding.refresh();release();await rejected;
+  await assert.rejects(binding.hierarchy(selected,filter),/changed|snapshot/i);
+  assert.equal(f.clients.length,1);
+  assert.equal(requests.length,3);
+ }finally{await f.cleanup();}
+});
+
+test('restoring an editor resolves only its exact class on an already connected Working project',async()=>{
+ const n=nativeCatalogue(),f=setup({catalogHandler:n.handler,closeAutomatically:true});
+ try{
+  const folder=f.vscode.workspace.workspaceFolders[0];
+  const className={schema:'Pets',name:'Fish259'};
+  assert.equal(f.controller.workingCatalogue(folder),undefined);
+  assert.equal(f.clients.length,0);
+  await f.controller.connectWorkingProject(folder.uri.fsPath,f.config);
+  const binding=f.controller.workingCatalogue(folder);
+  const selected=await binding.findClass(className);
+  assert.equal(selected.name,'Fish259');
+  assert.deepEqual(n.calls.at(-1),{...className,offset:0,limit:1,view:'classes',snapshotId:'snapshot-A',includeSystem:false});
+  assert.equal(await binding.findClass({schema:'Empty',name:'Fish259'}),undefined);
+  assert.equal(f.clients.length,1);
+  f.clients[0].request=async()=>{throw Error('Unsupported inspection command.');};
+  await assert.rejects(binding.hierarchy(selected),error=>error.code==='JADE_INSPECTION_HIERARCHY_UNAVAILABLE');
  }finally{await f.cleanup();}
 });

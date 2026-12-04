@@ -7,11 +7,15 @@ function setup(options = {}) {
     fire(value) { for (const fn of this.listeners) fn(value); }
     dispose() { this.listeners.clear(); }
   }
-  const uri = value => ({ scheme: value.split(':')[0], fsPath: decodeURIComponent(new URL(value).pathname).replace(/^\/(\w:)/, '$1'), toString: () => value });
+  const uri = value => {
+    const url = new URL(value), pathname = decodeURIComponent(url.pathname);
+    return { scheme: value.split(':')[0], path: pathname, query: decodeURIComponent(url.search.slice(1)),
+      fsPath: pathname.replace(/^\/(\w:)/, '$1'), toString: () => value };
+  };
   const root = uri('file:///C:/project'), folder = { name: 'Example', uri: root };
   const closed = new Emitter(), changed = new Emitter();
   const vscode = {
-    Uri: { parse: uri, file: value => uri('file:///' + value.replaceAll('\\', '/')), from: data => uri(data.scheme + ':' + data.path), joinPath: (base, ...segments) => uri(base.toString() + '/' + segments.join('/')) }, EventEmitter: Emitter,
+    Uri: { parse: uri, file: value => uri('file:///' + value.replaceAll('\\', '/')), from: data => uri(data.scheme + ':' + data.path + (data.query ? '?' + encodeURIComponent(data.query) : '')), joinPath: (base, ...segments) => uri(base.toString() + '/' + segments.join('/')) }, EventEmitter: Emitter,
     ViewColumn: { Active: 1, Beside: 2 },
     FileType: { File: 1 }, FilePermission: { Readonly: 1 }, FileChangeType: { Changed: 1 },
     FileSystemError: Object.fromEntries(['FileNotFound', 'FileExists', 'NoPermissions', 'Unavailable'].map(code => [code, message => Object.assign(Error(String(message)), { code })])),

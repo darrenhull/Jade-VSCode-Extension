@@ -71,8 +71,27 @@ async function detectSettings(selectedResource, cancellationToken, options={}) {
   };
   const settings = vscode.workspace.getConfiguration('jadeNative', folder.uri);
   const privateRuntimeSnapshot=options.privateRuntime?.values();
-  const selectionSnapshot=options.checkout&&options.deferSave?{raw:Object.fromEntries(['installPath','workingSeedDirectory'].map(key=>[key,settings.inspect?settings.inspect(key)?.workspaceFolderValue:settings.get(key)])),effective:Object.fromEntries(['installPath','workingSeedDirectory'].map(key=>[key,settings.get(key)]))}:undefined;
-  let installPath=options.checkout?options.resolved?.installPath:undefined;
+  const existingCheckout=options.existingWorking&&options.deferSave;
+  const resolved=options.resolved||{};
+  const selectionKeys=options.checkout&&options.deferSave?['installPath','workingSeedDirectory']:
+    existingCheckout?['installPath','databasePath','iniPath','server']:undefined;
+  const currentSettings=()=>vscode.workspace.getConfiguration('jadeNative',folder.uri);
+  const folderValue=(current,key)=>current.inspect?current.inspect(key)?.workspaceFolderValue:current.get(key);
+  const selectionSnapshot=selectionKeys?Object.fromEntries(selectionKeys.map(key=>[key,{raw:folderValue(settings,key),effective:settings.get(key)}])):undefined;
+  const unchanged=(key,previous)=>{
+    const current=currentSettings(), snapshot=selectionSnapshot?.[key];
+    return (!current.inspect||Object.is(folderValue(current,key),snapshot?snapshot.raw:previous))&&
+      (!snapshot||Object.is(current.get(key),snapshot.effective));
+  };
+  let installPath=options.checkout?resolved.installPath:undefined, savedInstallPath, forwardedInstallPath;
+  if(existingCheckout){
+    const effective=resolved.installPath||expand(settings.get('installPath'),folder,folder.uri);
+    if(typeof effective==='string'&&effective&&fs.existsSync(path.join(effective,'bin','jom.dll'))){
+      installPath=effective;
+      if(!resolved.installPath)forwardedInstallPath=effective;
+    }
+  }
+  const pickInstallation=!installPath;
   if(!installPath){
   const candidates = new Set([settings.get('installPath'), process.env.JADE_INSTALL].filter(Boolean));
   const drive = process.env.SystemDrive || 'C:';
@@ -93,6 +112,14 @@ async function detectSettings(selectedResource, cancellationToken, options={}) {
   }
   if (!installPath || cancelled()) return;
   const detected = inspectInstall(installPath);
+  if(existingCheckout&&pickInstallation){
+    if(!sameFolder())return;
+    if(!unchanged('installPath'))throw Error('Runtime settings changed during selection; restart setup.');
+    // The installation is a local preference. Selecting it does not accept a database.
+    await currentSettings().update('installPath',detected.installPath,vscode.ConfigurationTarget.WorkspaceFolder);
+    savedInstallPath=forwardedInstallPath=detected.installPath;
+    if(cancelled())return;
+  }
   let values;
   if(options.checkout){
     const seed=options.resolved?.workingSeedDirectory||settings.get('workingSeedDirectory')||(await chooseFolder('Select the approved vendor-only Fresh Copy seed directory'))?.[0]?.fsPath;
@@ -101,6 +128,14 @@ async function detectSettings(selectedResource, cancellationToken, options={}) {
     if(!options.resolved?.installPath)values.installPath=detected.installPath;
     if(!options.resolved?.workingSeedDirectory)values.workingSeedDirectory=seed;
   }else{
+  if(existingCheckout){
+    if(resolved.databasePath&&resolved.databasePath!==detected.databasePath){
+      detected.databasePath=resolved.databasePath;
+      detected.iniPath=path.join(resolved.databasePath,'jade.ini');
+      detected.serverFromIni=detected.serverConnection='';
+    }
+    if(resolved.iniPath)detected.iniPath=resolved.iniPath;
+  }
   if (!detected.databasePath) {
     detected.databasePath = (await chooseFolder('Select Jade database directory'))?.[0]?.fsPath;
     if (!detected.databasePath || cancelled()) return;
@@ -111,26 +146,28 @@ async function detectSettings(selectedResource, cancellationToken, options={}) {
     detected.iniPath = (await prompt(() => vscode.window.showOpenDialog({ title: 'Select Jade INI file', canSelectFiles: true, canSelectMany: false, filters: { 'Jade INI': ['ini'] } })))?.[0]?.fsPath;
     if (!detected.iniPath || cancelled()) return;
   }
-  const selection = await prompt(() => vscode.window.showQuickPick([
+  const selection = existingCheckout&&['singleUser','multiUser'].includes(resolved.server)?{value:resolved.server}:await prompt(() => vscode.window.showQuickPick([
     { label: 'Single user', description: 'Open the local database directly', value: 'singleUser' },
     { label: 'Multi user', description: detected.serverConnection || 'Connect using the selected INI', value: 'multiUser' }
   ], { title: `Jade server mode (INI: ${detected.serverFromIni || 'unspecified'})` }, cancellationToken));
   if (!selection || cancelled() || !sameFolder()) return;
   values = { installPath: detected.installPath, databasePath: detected.databasePath, iniPath: detected.iniPath, server: selection.value };
+  if(existingCheckout){
+    delete values.installPath;
+    for(const key of Object.keys(values))if(values[key]===resolved[key])delete values[key];
   }
-  const previous=selectionSnapshot?.raw||Object.fromEntries(Object.keys(values).map(key=>[key,settings.inspect?settings.inspect(key)?.workspaceFolderValue:settings.get(key)]));
+  }
+  const previous=Object.fromEntries(Object.keys(values).map(key=>[key,selectionSnapshot?.[key]?selectionSnapshot[key].raw:folderValue(settings,key)]));
   const written=new Map();
-  const currentSettings=()=>vscode.workspace.getConfiguration('jadeNative',folder.uri);
-  const folderValue=key=>{const current=currentSettings();return current.inspect?current.inspect(key)?.workspaceFolderValue:current.get(key);};
-  const unchanged=key=>{const current=currentSettings();return(!current.inspect||Object.is(current.inspect(key)?.workspaceFolderValue,previous[key]))&&(!selectionSnapshot||Object.is(current.get(key),selectionSnapshot.effective[key]));};
+  const changed=()=>Object.keys(values).some(key=>!unchanged(key,previous[key]));
   const persist=async()=>{
-  if(options.deferSave&&Object.keys(values).some(key=>!unchanged(key)))throw Error('Runtime settings changed after review; restart setup.');
+  if(options.deferSave&&changed())throw Error('Runtime settings changed after review; restart setup.');
   // Settings updates are uncancellable: finish the started save before Connect settles.
   let saved = 0;
   try {
     for (const [key, value] of Object.entries(values)) {
       if (!sameFolder()) throw new Error('Selected workspace folder changed; restart runtime setup.');
-      if(options.deferSave&&!unchanged(key))throw Error('Runtime settings changed after review; restart setup.');
+      if(options.deferSave&&!unchanged(key,previous[key]))throw Error('Runtime settings changed after review; restart setup.');
       await currentSettings().update(key, value, vscode.ConfigurationTarget.WorkspaceFolder);
       written.set(key,value);saved++;
     }
@@ -142,17 +179,18 @@ async function detectSettings(selectedResource, cancellationToken, options={}) {
   return values;
   };
   if(options.deferSave){
-    if(Object.keys(values).some(key=>!unchanged(key)))throw Error('Runtime settings changed during selection; restart setup.');
+    if(changed())throw Error('Runtime settings changed during selection; restart setup.');
     if(options.privateRuntime){
-      const transaction=options.privateRuntime.stage(values,{previous:privateRuntimeSnapshot,validate:()=>{if(!sameFolder())throw Error('Selected workspace folder changed; restart runtime setup.');if(Object.keys(values).some(key=>!unchanged(key)))throw Error('Runtime settings changed after review; restart setup.');}});
+      const transaction=options.privateRuntime.stage(values,{previous:privateRuntimeSnapshot,validate:()=>{if(!sameFolder())throw Error('Selected workspace folder changed; restart runtime setup.');if(changed())throw Error('Runtime settings changed after review; restart setup.');}});
       return {settings:Object.fromEntries(Object.entries(values).map(([key,value])=>[key,expand(value,folder,folder.uri)])),...transaction};
     }
     let attempted=false;
-    return {settings:Object.fromEntries(Object.entries(values).map(([key,value])=>[key,expand(value,folder,folder.uri)])),commit:async()=>{attempted=true;return persist();},rollback:async()=>{
+    const overrides=forwardedInstallPath?{...values,installPath:forwardedInstallPath}:values;
+    return {settings:Object.fromEntries(Object.entries(overrides).map(([key,value])=>[key,expand(value,folder,folder.uri)])),...(savedInstallPath?{savedInstallPath}:{}),commit:async()=>{attempted=true;return persist();},rollback:async()=>{
       if(!attempted)return;
       const failures=[];
       for(const [key,value] of written){
-        if(settings.inspect&&!Object.is(folderValue(key),value)){failures.push(key+' changed during setup; user value preserved.');continue;}
+        if(settings.inspect&&!Object.is(folderValue(currentSettings(),key),value)){failures.push(key+' changed during setup; user value preserved.');continue;}
         try{await currentSettings().update(key,previous[key],vscode.ConfigurationTarget.WorkspaceFolder);written.delete(key);}catch(error){failures.push(error.message);}
       }
       if(failures.length)throw Error('Runtime settings rollback failed: '+failures.join('; '));
@@ -174,7 +212,10 @@ function activate(context) {
   let configFor = folder => ({sourceFormat:'jox',...Object.fromEntries(Object.entries(explicitDefaults(folder.uri)).map(([key,value])=>[key,expand(value,folder,folder.uri)]))});
   const inspectionConfigFor = folder => require('./inspection-config').inspectionConfiguration(nativeTests,folder.uri.fsPath,configFor(folder));
   let objectExplorer;
-  const source = require('./register-jox-workspace').registerJoxWorkspace(vscode,context,{client:nativeTests,configFor,instances:row=>objectExplorer?.browseInstances(row)});
+  const source = require('./register-jox-workspace').registerJoxWorkspace(vscode,context,{
+    client:nativeTests,configFor,instances:row=>objectExplorer?.browseInstances(row),
+    workingSchemaChoices:folder=>objectExplorer?.workingSchemaChoices(folder)
+  });
   objectExplorer = require('./object-explorer').registerObjectExplorer(vscode,context,{
     client:nativeTests,isBusy:()=>source.workspace.executing,
     config:(_document,folder)=>{
@@ -183,16 +224,19 @@ function activate(context) {
     },
     workspaceFolder:uri=>uri?.scheme==='jade-source'?source.workspace.projectForUri(uri).folder:vscode.workspace.getWorkspaceFolder(uri),
     sourceContext:selection=>source.workspace.sourceContext(selection),
+    openClassSource:selection=>source.workspace.openInspectedClass(selection),
     inspectionTarget:(config,target,output)=>nativeTests.inspectionTarget({user:'',password:'',...config},target,output),
     workingLocation:config=>nativeTests.workingLocation(config)
   });
   source.workspace.beforeOperation=()=>objectExplorer.releaseForOperation();
+  source.classView.bindWorkingInspector(objectExplorer);
   source.workspace.beforeSetup=retainedWorking=>require('./working-setup-preflight').releaseWorkingConsumers({inspector:objectExplorer,client:nativeTests,projects:source.workspace.projects.values(),retainedWorking});
   const setup=require('./jox-project-setup').registerJoxProjectSetup(vscode,context,source.workspace,{client:nativeTests,configFor,detect:detectSettings});
   configFor=setup.configFor;
   void setup.onboarding.resume().catch(error=>vscode.window.showErrorMessage(error.message));
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.discover',detectSettingsCommand));
   const tools=require('./jox-tools').registerJoxTools(vscode,context);
+  context.subscriptions.push(objectExplorer.watchInspectionView(tools.view));
   return {...source,objectExplorer,setup,tools};
 }
 

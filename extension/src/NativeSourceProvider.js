@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { configDto } = require('./cli-client');
+const { withApprovedWorkingChanges } = require('./working-changes-review');
 
 const clone = value => structuredClone(value);
 const required = (value, label) => {
@@ -168,7 +169,7 @@ class NativeSourceProvider {
     });
   }
 
-  initializeCheckout({ expectedWorkingIdentity, overwriteWorkingChanges }, token, output) {
+  initializeCheckout({ expectedWorkingIdentity, overwriteWorkingChanges, deploymentProvider }, token, output) {
     return this.serializeSource(async () => {
       if (token?.isCancellationRequested) throw Object.assign(Error('Source operation cancelled.'), { cancelled: true });
       this.validateContext();
@@ -176,10 +177,22 @@ class NativeSourceProvider {
       if(this.config.workingMode==='existing'&&overwriteWorkingChanges!==true)throw Error('Confirm that saved source may overwrite Working-only changes before initial synchronization.');
       const capabilities = await this.capability();
       if (this.config.workingMode === 'existing') {
-        if (capabilities.initialization !== true || capabilities.sync !== true || capabilities.reviewedWorkingSync !== true)
+        if (deploymentProvider === 'stock') {
+          if (capabilities.stockJadeGitSetup !== true || capabilities.reviewedWorkingSync !== true)
+            throw Error('Update the Jade CLI: reviewed stock JadeGit setup is unavailable.');
+        } else if (capabilities.stockJadeGitSetup === true) {
+          throw Error('Review the Working database with Set Up Project before starting stock JadeGit setup.');
+        } else if (capabilities.initialization !== true || capabilities.sync !== true || capabilities.reviewedWorkingSync !== true) {
           throw Error('Update the Jade CLI: direct Working initialization and reviewed sync are unavailable.');
+        }
       } else if (capabilities.checkoutInitialization !== true) throw Error('Update the Jade CLI: Git-first Working setup is unavailable.');
-      const result = await this.request('working.initialize', { cwd: this.root, config: clone(this.config), expectedWorkingIdentity: identity,...(this.config.workingMode==='existing'?{overwriteWorkingChanges:true}:{}) }, token, output);
+      const result = await this.request('working.initialize', {
+        cwd: this.root, config: clone(this.config), expectedWorkingIdentity: identity,
+        ...(this.config.workingMode==='existing'?{overwriteWorkingChanges:true}:{}),
+        ...(deploymentProvider==='stock'?{deploymentProvider}:{}),
+      }, token, output);
+      if (deploymentProvider === 'stock' && result.deploymentProvider !== 'stock')
+        throw Error('Native setup did not confirm a stock JadeGit deployment.');
       const modeConfirmed=this.config.workingMode==='existing'?result.working?.workingMode==='existing'&&result.sourceAuthority==='checkout'&&result.report?.extracted===false:result.report?.workingMode==='git-first';
       if (result.working?.identity !== identity || !path.isAbsolute(result.working?.root ?? '') || Object.hasOwn(result.working, 'sourceDatabasePath') ||
           !modeConfirmed || result.report.workingPrepared !== true || result.report.publicationEstablished !== true)
@@ -444,18 +457,42 @@ class NativeSourceProvider {
     return result;
   }
 
-  async executeBatch(command, operations, { token, output } = {}) {
+  async executeBatch(command, operations, { token, output, onTestOutcomes, reviewWorkingChanges, profileSelectedTest } = {}) {
     if (!['build', 'test', 'workspace.run'].includes(command)) throw Error('Unsupported semantic execution command.');
     if (!Array.isArray(operations) || !operations.length) throw Error('Select native source operations before execution.');
     if (token?.isCancellationRequested) return operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } }));
-    // One preparation binds saved content for the complete project run. Each
-    // native request still executes independently and reports its own outcome.
-    const snapshot = await this.prepare(token);
-    if (!this.flags.deploymentFromSavedSnapshot || command === 'test' && !this.flags.nativeTests || command === 'workspace.run' && !this.flags.nativeScratch)
-      throw Error('This Jade CLI does not yet support executing saved JOX source.');
+    const testOutput = command === 'test' ? output : undefined;
+    const hasTestIdentities = command === 'test' && operations.every(operation =>
+      operation.testIdentities?.length || operation.selection?.savedTestIdentities?.length);
+    if (hasTestIdentities) testOutput?.('[Jade Tests] Checking the Working test runner.\n');
+    const capabilities = hasTestIdentities ? await this.capability() : undefined;
+    const stockTests = capabilities?.stockWorkingTests === true;
+    if (profileSelectedTest && (!stockTests || capabilities.stockWorkingTestBatch !== true || capabilities.stockWorkingTestProfile !== true)) {
+      const error = 'Test profiling requires an updated Jade CLI and a supported stock Working database.';
+      return operations.map(() => ({ result: { passed: false, code: 2, report: { error, testProfile: { status: 'unsupported' } } } }));
+    }
+    if (stockTests && capabilities.stockWorkingTestBatch === true)
+      return this.executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes, reviewWorkingChanges, profileSelectedTest });
+    let snapshot;
+    if (!stockTests) {
+      const started = performance.now();
+      testOutput?.('[Jade Tests] Checking saved source before starting the first test.\n');
+      snapshot = await this.prepare(token, testOutput);
+      if (testOutput) {
+        const timing = snapshot.timings || {};
+        const stages = [['Git discovery', timing.discoveryMilliseconds], ['saved source capture', timing.captureMilliseconds],
+          ['JOX decode', timing.decodeMilliseconds], ['source cache', timing.cacheMilliseconds]]
+          .filter(([, ms]) => Number.isFinite(ms)).map(([stage, ms]) => stage + ' ' + Math.round(ms) + ' ms');
+        const decoded = Number.isSafeInteger(snapshot.counts?.decodedFiles) ? ', ' + snapshot.counts.decodedFiles + ' files decoded' : '';
+        testOutput('[Jade Tests] Saved source ready in ' + Math.round(performance.now() - started) + ' ms' +
+          (stages.length ? ' (' + stages.join(', ') + decoded + ')' : '') + '.\n');
+      }
+      if (!this.flags.deploymentFromSavedSnapshot || command === 'test' && !this.flags.nativeTests || command === 'workspace.run' && !this.flags.nativeScratch)
+        throw Error('This Jade CLI does not yet support executing saved JOX source.');
+    }
     const results = [];
     let stopped;
-    for (const { selection, settings = {} } of operations) {
+    for (const { selection, testIdentities, settings = {} } of operations) {
       if (stopped) {
         if (stopped.cancelled) results.push({ result: { passed: false, code: 130, cancelled: true } });
         else results.push({ error: Object.assign(Error('Not executed because the previous native operation did not confirm completion and cleanup. ' + stopped.error.message),
@@ -463,7 +500,20 @@ class NativeSourceProvider {
         continue;
       }
       try {
-        const result = await this.executePrepared(command, selection, { token, output, settings }, snapshot);
+        let result;
+        if (stockTests) {
+          const connection = this.connection;
+          this.validateContext();
+          this.assertConnection(connection);
+          result = token?.isCancellationRequested ? { passed: false, code: 130, cancelled: true } :
+            await this.requestExecution('test', { cwd: this.root, config: clone(this.config),
+              savedTestIdentities: clone(testIdentities || selection.savedTestIdentities) }, { token, output }, connection);
+        } else {
+          const resolved = command === 'test' && selection?.savedTestIdentities
+            ? { entityIds: await this.resolveSavedTestIds(selection.savedTestIdentities, token) } : selection;
+          testOutput?.('[Jade Tests] Starting native Working checks and test execution.\n');
+          result = await this.executePrepared(command, resolved, { token, output, settings }, snapshot);
+        }
         results.push({ result });
         if (result.cancelled) stopped = { cancelled: true };
         else if (command === 'test' && (result.report?.tests_completed !== true || result.report?.cleanup_complete !== true))
@@ -471,6 +521,143 @@ class NativeSourceProvider {
       } catch (error) { results.push({ error }); stopped = { error, result: error.result }; }
     }
     return results;
+  }
+
+  async workingChangesStatus() {
+    if ((await this.capability()).stockWorkingChangesStatus !== true) return;
+    const connection = this.connection;
+    this.validateContext();
+    this.assertConnection(connection);
+    return this.requestExecution('working.changesStatus', { cwd: this.root, config: clone(this.config) }, {}, connection);
+  }
+
+  async applyWorkingChanges({ token, output, reviewWorkingChanges, includeWorkingChanges }) {
+    if (token?.isCancellationRequested) return { passed: false, code: 130, cancelled: true };
+    const capabilities = await this.capability();
+    if (capabilities.stockWorkingApplySavedChanges !== true)
+      throw Error('Update Jade Tools to apply saved changes directly to stock Working.');
+    if (token?.isCancellationRequested) return { passed: false, code: 130, cancelled: true };
+    const connection = this.connection;
+    const verify = () => { this.validateContext(); this.assertConnection(connection); };
+    verify();
+    const body = { cwd: this.root, config: clone(this.config) };
+    const request = additions => this.requestExecution('working.applySavedChanges', { ...body, ...additions }, { token, output }, connection);
+    const preview = includeWorkingChanges && capabilities.stockWorkingChangesStatus === true ? { includeWorkingChanges: true } : {};
+    const result = await withApprovedWorkingChanges(await request(preview), {
+      token, review: reviewWorkingChanges, validate: verify, retry: request
+    });
+    const applied = result.report?.appliedWorkingChanges;
+    if (result.passed && (typeof applied !== 'boolean' || applied &&
+        (result.report.executionAttempted !== false || typeof result.report.workingCommit !== 'string' || !result.report.workingCommit)))
+      throw Error('The Jade CLI did not confirm whether it applied the saved Working changes.');
+    return result;
+  }
+
+  async executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes, reviewWorkingChanges, profileSelectedTest }) {
+    const identities = operations.flatMap(({ testIdentities, selection }) => testIdentities || selection.savedTestIdentities);
+    const singleRun = capabilities.stockWorkingTestBatchVersion === 2;
+    const limit = singleRun ? capabilities.stockWorkingTestBatchMaxTests : 4096;
+    const results = [];
+    const testKey = ({ schema, class: owner, method }) => JSON.stringify([schema, owner, method]);
+    const selected = singleRun ? new Set(identities.map(testKey)) : undefined;
+    const confirmed = new Map();
+    const accept = (rows, schema) => {
+      const completed = [];
+      if (!Array.isArray(rows)) return completed;
+      for (const row of rows) {
+        if (!row || (schema !== undefined && row.schema !== schema) || !['passed', 'failed', 'skipped'].includes(row.status)) continue;
+        const key = testKey(row);
+        if (!selected.has(key) || confirmed.has(key)) continue;
+        confirmed.set(key, row);
+        completed.push(row);
+      }
+      return completed;
+    };
+    const events = singleRun ? packet => {
+      if (packet.event !== 'test.schemaCompleted' || typeof packet.schema !== 'string') return;
+      const completed = accept(packet.results, packet.schema);
+      if (completed.length) onTestOutcomes?.(completed);
+    } : undefined;
+    const finish = terminal => {
+      const report = { ...terminal.report, tests_selected: identities.length,
+        results: singleRun ? [...confirmed.values()] : results };
+      if (singleRun && report.tests_completed === true && report.results.length !== identities.length) {
+        report.tests_completed = false;
+        report.error ||= 'The native batch did not confirm an outcome for every selected test.';
+        terminal = { ...terminal, passed: false, code: terminal.code || 2 };
+      }
+      const result = { ...terminal, report };
+      return operations.map(() => ({ result, qualifiedBatch: true }));
+    };
+    if (profileSelectedTest && identities.length !== 1)
+      return finish({ passed: false, code: 2, report: { error: 'Select one Jade test to profile.' } });
+    if (singleRun) {
+      if (!Number.isSafeInteger(limit) || limit < 1)
+        return finish({ passed: false, code: 2, report: { error: 'Jade CLI did not provide a valid stock test batch limit.' } });
+      if (identities.length > limit)
+        return finish({ passed: false, code: 2, report: {
+          error: 'Selected ' + identities.length + ' tests. This Jade CLI supports up to ' + limit + ' tests in one run. Select a smaller test set.'
+        } });
+    }
+    const connection = this.connection;
+    let terminal = { passed: true, code: 0 };
+    for (let offset = 0; offset < identities.length; offset += limit) {
+      let reply;
+      try {
+        this.validateContext();
+        this.assertConnection(connection);
+        if (token?.isCancellationRequested) reply = { passed: false, code: 130, cancelled: true };
+        else {
+          const body = { cwd: this.root, config: clone(this.config),
+            savedTestIdentities: clone(identities.slice(offset, offset + limit)),
+            ...(singleRun ? { stockWorkingTestBatchVersion: 2 } : {}),
+            ...(profileSelectedTest ? { profileSelectedTest: true } : {}) };
+          // Allow space for the service to add its authenticated broker envelope.
+          if (singleRun && Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, command: 'test', ...body })) >
+              16 * 1024 * 1024 - 1024)
+            throw Error('The selected tests exceed the Jade CLI request size limit. Select a smaller test set.');
+          reply = await this.requestExecution('test', body, { token, output, events }, connection);
+          if (!profileSelectedTest && offset === 0 && confirmed.size === 0 && !reply.report?.results?.length) {
+            reply = await withApprovedWorkingChanges(reply, {
+              token, review: reviewWorkingChanges,
+              validate: () => { this.validateContext(); this.assertConnection(connection); },
+              retry: approval => {
+                output?.('[Jade Tests] Applying reviewed saved changes to Working before running the selected tests.\n');
+                return this.requestExecution('test', { ...body, ...approval }, { token, output, events }, connection);
+              }
+            });
+          }
+        }
+      } catch (error) {
+        reply = error.result || { passed: false, code: 2, report: { error: error.message } };
+      }
+      if (singleRun) accept(reply.report?.results);
+      else if (Array.isArray(reply.report?.results)) results.push(...reply.report.results);
+      if (!reply.passed || terminal.passed) terminal = reply;
+      if (reply.cancelled || reply.report?.tests_completed !== true || reply.report?.cleanup_complete !== true) {
+        terminal = reply;
+        break;
+      }
+    }
+    return finish(terminal);
+  }
+
+  async resolveSavedTestIds(identities, token) {
+    const { schema, class: type } = identities[0];
+    const remaining = new Map(identities.map(identity => [identity.method, undefined]));
+    let offset = 0;
+    do {
+      const page = await this.query({ kind: 'test', qualifiedName: { schema, type }, offset, limit: 100 }, token);
+      for (const item of page.items) {
+        const identity = item.testIdentity;
+        if (identity?.schema === schema && identity.class === type && remaining.has(identity.method))
+          remaining.set(identity.method, item.id);
+      }
+      offset = page.nextOffset;
+    } while (offset !== null && [...remaining.values()].some(id => !id));
+    const result = [...remaining.values()];
+    if (result.some(id => !id)) throw Error('A selected saved test is no longer runnable. Refresh Tests and try again.');
+    return result;
   }
 
   async executePrepared(command, selection, { token, output, settings }, snapshot) {
@@ -493,9 +680,11 @@ class NativeSourceProvider {
       semanticSelection: clone(selection) }, { token, output }, connection);
   }
 
-  async requestExecution(command, body, { token, output }, connection) {
-    const request = this.client.request(command, body, output, undefined, connection);
+  async requestExecution(command, body, { token, output, events }, connection) {
     let terminal = false;
+    const request = this.client.request(command, body, output, events && (packet => {
+      if (!terminal) events(packet);
+    }), connection);
     const cancel = () => {
       if (terminal) return;
       try {

@@ -45,7 +45,8 @@ class CliWorkingSession{
     let newline;
     while((newline=client.buffer.indexOf('\n'))>=0){const line=client.buffer.slice(0,newline).trim();client.buffer=client.buffer.slice(newline+1);if(!line)continue;const packet=JSON.parse(line),request=this.pending.get(packet.id);if(!request||request.client!==client)continue;
      if(packet.event==='output')request.output?.(packet.text||'');
-     else if(typeof packet.event==='string'&&packet.event.startsWith('source.'))request.events?.(packet);
+     else if(typeof packet.event==='string'&&(packet.event.startsWith('source.')||
+      request.command==='test'&&packet.event==='test.schemaCompleted'))request.events?.(packet);
      else if(packet.event==='result'){this.pending.delete(packet.id);request.resolve(packet.result);}
     }
    }catch(error){fail(Error('Invalid Jade CLI response: '+error.message));child.kill();}
@@ -121,7 +122,18 @@ class CliWorkingSession{
   if(!body.debugSession||typeof body.debugSession!=='object'||Array.isArray(body.debugSession))throw Error('Native debug preparation returned no admitted session.');
   return body.debugSession;
  }
- inspectionTarget(config,target,output){return this.resolveNative('inspect.target',target==='source'?sourceConfiguration(config):config,'config',{target},output);}
+ async inspectionTarget(config,target,output){
+  if(target==='working'&&config?.sourceFormat==='jox'&&config.workingMode==='existing'){
+   // Existing Working has no Source database. Resolve its identity without running Source-backed preparation.
+   const {user,password,...locationConfig}=config;
+   const working=await this.resolveNative('working.location',locationConfig,'working',{checkoutOnly:true},output);
+   if(working.workingMode!=='existing'||typeof working.identity!=='string'||!working.identity||
+      typeof working.databasePath!=='string'||!working.databasePath||Object.hasOwn(working,'sourceDatabasePath'))
+    throw Error('Native inspection did not confirm the Existing Working target.');
+   return {...working,readOnly:true};
+  }
+  return this.resolveNative('inspect.target',target==='source'?sourceConfiguration(config):config,'config',{target},output);
+ }
  async runNative(executable,args,options={},output=()=>{}){
   const config=configDto({...options,installPath:options.installPath||path.dirname(path.dirname(executable))});
   for(const name of ['path','ini','server']){const value=args.find(value=>value.startsWith(name+'='))?.slice(name.length+1);if(value)config[{path:'databasePath',ini:'iniPath',server:'server'}[name]]=value;}

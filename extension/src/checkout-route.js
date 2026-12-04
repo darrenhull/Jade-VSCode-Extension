@@ -9,7 +9,7 @@ function checkoutRoute(machine,project,root){
  for(const key of ['workingSeedDirectory','workingDatabaseDirectory','sourceDatabasePath','user','username','password'])delete result[key];
  return result;
 }
-async function selectCheckoutRoot(root,project,vscode,{repositoryRoot=root}={}){
+async function selectCheckoutRoot(root,project,vscode,{repositoryRoot=root,preferredRoot,onChoose}={}){
  const fs=require('node:fs');
  if(project.schemaPath!==undefined){
   const schema=require('./schema-folder').resolveSchemaFolder(repositoryRoot,project.schemaPath);
@@ -26,17 +26,33 @@ async function selectCheckoutRoot(root,project,vscode,{repositoryRoot=root}={}){
   const files=await vscode.workspace.findFiles(new vscode.RelativePattern(vscode.Uri.file(candidate),'schemas/**/*.[jJ][oO][xX]'),'**/{.jade,.git,node_modules}/**',1);
   return files.some(file=>{const relative=path.relative(schemas,file.fsPath);return relative!==''&&relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative)&&file.fsPath.toLowerCase().endsWith('.jox');});
  };
+ const validPreference=candidate=>{
+  const relative=path.relative(repositoryRoot,path.join(candidate,'schemas'));
+  try{
+   require('./schema-folder').resolveSchemaFolder(repositoryRoot,relative);
+   const physical=path.relative(fs.realpathSync(repositoryRoot),fs.realpathSync(candidate));
+   return physical!=='..'&&!physical.startsWith('..'+path.sep)&&!path.isAbsolute(physical);
+  }catch{return false;}
+ };
  if(project.workspaceRoots!==undefined){
   if(!Array.isArray(project.workspaceRoots)||project.workspaceRoots.length!==1||typeof project.workspaceRoots[0]!=='string')throw Error('Choose exactly one saved JOX source root in workspaceRoots.');
   const selected=path.resolve(root,project.workspaceRoots[0]);if(!await hasSavedRoot(selected))throw Error('The configured source root must contain saved JOX under schemas/.');return selected;
  }
+ if(preferredRoot&&validPreference(preferredRoot)&&await hasSavedRoot(preferredRoot))return preferredRoot;
  const roots=[root,path.join(root,'sources')],eligible=await Promise.all(roots.map(hasSavedRoot)),candidates=roots.filter((_value,index)=>eligible[index]);
- if(candidates.length===1)return candidates[0];
+ if(candidates.length===1&&!preferredRoot)return candidates[0];
+ const browse=async()=>(await vscode.window.showOpenDialog({title:'Select the saved JOX root containing schemas/',defaultUri:vscode.Uri.file(root),canSelectFolders:true,canSelectFiles:false,canSelectMany:false}))?.[0]?.fsPath;
  let selected;
- if(candidates.length>1)selected=(await vscode.window.showQuickPick(candidates.map(value=>({label:value,description:'Contains saved JOX in schemas/',sourceRoot:value})),{title:'Choose the saved JOX source root',placeHolder:'Select the checkout to synchronize'}))?.sourceRoot;
- else selected=(await vscode.window.showOpenDialog({title:'Select the saved JOX root containing schemas/',defaultUri:vscode.Uri.file(root),canSelectFolders:true,canSelectFiles:false,canSelectMany:false}))?.[0]?.fsPath;
+ if(candidates.length){
+  const choices=candidates.map(value=>({label:value,description:'Contains saved JOX in schemas/',sourceRoot:value}));
+  if(preferredRoot)choices.push({label:'Browse to another saved JOX root…',browse:true});
+  const choice=await vscode.window.showQuickPick(choices,{title:'Choose the saved JOX source root',placeHolder:'Select the checkout to synchronize'});
+  selected=choice?.browse?await browse():choice?.sourceRoot;
+ }else selected=await browse();
  if(!selected)throw Object.assign(Error('JOX source-root selection cancelled.'),{cancelled:true});
+ if(!validPreference(selected))throw Error('Choose a saved JOX root inside the checkout with a schemas/ folder.');
  if(!await hasSavedRoot(selected))throw Error('Choose the source root containing saved JOX under schemas/.');
+ onChoose?.();
  return selected;
 }
 module.exports={checkoutRoute,selectCheckoutRoot};

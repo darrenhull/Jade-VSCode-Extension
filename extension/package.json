@@ -2,7 +2,7 @@
   "name": "jade-native-runner-cpp-preview",
   "displayName": "Jade Tools",
   "description": "Browse and edit JOX source and run local native Jade tests in Visual Studio Code.",
-  "version": "0.23.20",
+  "version": "0.23.21",
   "publisher": "jade-local-tools",
   "engines": {
     "vscode": "^1.85.0"
@@ -39,9 +39,18 @@
         "selector": [
           {
             "filenamePattern": "**/.jade/projections/*.jade"
+          },
+          {
+            "filenamePattern": "**/schemas/*/types/*.jox"
           }
         ],
         "priority": "option"
+      },
+      {
+        "viewType": "jade.testWorkspace",
+        "displayName": "Test Workspace",
+        "selector": [{ "filenamePattern": "*.jade-test" }],
+        "priority": "default"
       }
     ],
     "viewsContainers": {
@@ -58,6 +67,11 @@
         {
           "id": "jadeNative.classes",
           "name": "Object Explorer"
+        },
+        {
+          "id": "jadeNative.workingChanges",
+          "name": "Working Changes",
+          "visibility": "collapsed"
         },
         {
           "id": "jadeNative.objects",
@@ -99,7 +113,12 @@
       },
       {
         "command": "jadeNative.browseSourceClasses",
-        "title": "Jade: Browse Workspace Classes",
+        "title": "Jade: Browse Saved Workspace Classes",
+        "icon": "$(search)"
+      },
+      {
+        "command": "jadeNative.browseObjectExplorerClasses",
+        "title": "Jade: Search Object Explorer Classes",
         "icon": "$(search)"
       },
       {
@@ -270,6 +289,11 @@
         "title": "Jade: Change Extraction Folder"
       },
       {
+        "command": "jadeNative.applyWorkingChanges",
+        "title": "Jade: Apply Working Changes",
+        "icon": "$(diff-modified)"
+      },
+      {
         "command": "jadeNative.discover",
         "title": "Jade: Detect Runtime Settings",
         "icon": "$(settings-gear)"
@@ -305,6 +329,22 @@
       {
         "command": "jadeNative.refreshTests",
         "title": "Jade: Refresh Tests"
+      },
+      {
+        "command": "jadeNative.runAllTestsInContainer",
+        "title": "Run All Tests in Container",
+        "icon": "$(run-all)",
+        "enablement": "!testing.isRunning"
+      },
+      {
+        "command": "jadeNative.openTestWorkspace",
+        "title": "Open Test Workspace",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "jadeNative.profileSelectedTest",
+        "title": "Profile This Test",
+        "enablement": "!testing.isRunning"
       },
       {
         "command": "jadeNative.createSchema",
@@ -459,6 +499,10 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "jadeNative.profileSelectedTest",
+          "when": "false"
+        },
+        {
           "command": "jadeNative.syncWorkspaceToWorking",
           "when": "jadeNative.workspaceSyncAvailable"
         }
@@ -515,6 +559,23 @@
           "when": "(resourceExtname == .jade && resourceScheme != jade-source) && editorLangId == jade-nz",
           "command": "jadeNative.compareWorkspaceRuns",
           "group": "navigation@2"
+        }
+      ],
+      "testing/item/context": [
+        {
+          "command": "jadeNative.profileSelectedTest",
+          "when": "controllerId == jadeNative.tests && testing.testItemHasUri && !testing.isRunning",
+          "group": "jade@1"
+        },
+        {
+          "command": "jadeNative.openTestWorkspace",
+          "when": "controllerId == jadeNative.tests && testing.testItemHasUri",
+          "group": "inline@12"
+        },
+        {
+          "command": "jadeNative.runAllTestsInContainer",
+          "when": "controllerId == jadeNative.tests && testId =~ /^[a-z][a-z0-9+.-]*:/i",
+          "group": "inline@11.5"
         }
       ],
       "view/title": [
@@ -574,7 +635,7 @@
           "group": "objects@3"
         },
         {
-          "command": "jadeNative.browseSourceClasses",
+          "command": "jadeNative.browseObjectExplorerClasses",
           "when": "view == jadeNative.classes",
           "group": "navigation@1"
         },
@@ -704,6 +765,13 @@
           "scope": "resource",
           "description": "Timeout in seconds for initialising or refreshing the saved Git source index. Defaults to ten minutes for large workspaces. Ordinary prepared test and Scratch Pad runs reuse the index."
         },
+        "jadeNative.testDiscoverySchemas": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Saved JOX schemas to search for tests. Leave empty to use named test schemas when available, or all saved schemas when none follow that naming convention."
+        },
         "jadeNative.testTimeoutSeconds": {
           "type": "integer",
           "default": 120,
@@ -717,6 +785,12 @@
           "default": "",
           "scope": "resource",
           "description": "Jade installation directory containing bin/jom.dll."
+        },
+        "jadeNative.savedSourceRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Workspace-relative folder containing schemas/ for Set Up Project. An explicit schemaPath or workspaceRoots in jade.json takes precedence."
         },
         "jadeNative.workingSeedDirectory": {
           "type": "string",
@@ -875,6 +949,7 @@
     "package": "node ../scripts/package.cjs"
   },
   "jadeNative": {
-    "minimumCliVersion": "0.11.11"
+    "minimumCliVersion": "0.11.11",
+    "requireStockJadeGitSetup": true
   }
 }

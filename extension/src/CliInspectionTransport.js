@@ -3,7 +3,7 @@ const {EventEmitter}=require('node:events');
 const {randomUUID}=require('node:crypto');
 const {configDto}=require('./cli-client');
 const {requireNativeOidCapability}=require('./NativeObjectIdentity');
-const inspectionCommands=new Set(['catalog','instances','object','collection','release']);
+const inspectionCommands=new Set(['catalog','hierarchy','instances','object','collection','release']);
 
 /** Read-only inspection adapter over the extension's existing native CLI service. */
 class CliInspectionTransport extends EventEmitter {

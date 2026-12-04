@@ -2,11 +2,30 @@
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const { setup } = require('./fixtures/vscode.cjs');
 const { NativeSourceWorkspace } = require('../../extension/src/NativeSourceWorkspace');
-const { createSemanticWorkspaceTransport } = require('../../extension/src/native-source-workspaces');
+const { createSemanticWorkspaceTransport, listScratchSchemas } = require('../../extension/src/native-source-workspaces');
 const { JadeWorkspaceRunner } = require('../../extension/src/JadeWorkspaceRunner');
 const document = () => ({ version: 1, uri: { toString: () => 'untitled:Generic.jade' }, getText: () => 'begin\n write 42;\nend;' });
+
+test('Scratch schema picker merges shared Working choices with saved-only schemas and falls back to saved', async t => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), require('../../extension/package.json').version + '-scratch-schemas-'));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const folder = { uri: { fsPath: root } };
+  const schemas = path.join(root, 'schemas');
+  await fs.mkdir(schemas);
+  await Promise.all(['SavedSchema', 'SharedSchema'].map(name => fs.writeFile(path.join(schemas, name + '.jox'), '')));
+  const config = { workspaceRoots: [root] };
+  const working = requested => {
+    assert.equal(requested, folder);
+    return ['WorkingSchema', 'SharedSchema'];
+  };
+  assert.deepEqual(await listScratchSchemas(folder, config, working), ['SavedSchema', 'SharedSchema', 'WorkingSchema']);
+  assert.deepEqual(await listScratchSchemas(folder, config, () => { throw Error('Disconnected'); }), ['SavedSchema', 'SharedSchema']);
+  assert.deepEqual(await listScratchSchemas(folder, { ...config, schemaPath: 'missing' }, working), ['SharedSchema', 'WorkingSchema']);
+  await assert.rejects(listScratchSchemas(folder, { ...config, schemaPath: 'missing' }));
+});
 function fixture(options = {}) {
-  const f = setup({ flags: { nativeScratch: options.supported !== false }, reply: (command, body) => {
+  const f = setup({ flags: { nativeScratch: options.supported !== false, ...options.flags }, reply: (command, body) => {
     if(options.nativeReply){const result=options.nativeReply(command,body);if(result!==undefined)return result;}
     if(command==='working.location')return{passed:true,code:0,body:{working:{identity:'fixture-working',root:'C:/private/working',installPath:'C:/Jade-ANSI'}}};
     if (command === 'source.semantic.query') return { passed: true, code: 0, body: { provider: 'jox', projectId: f.snapshot.projectId, generation: f.snapshot.generation,
@@ -16,7 +35,8 @@ function fixture(options = {}) {
   const forks=[],nativeRequest=f.client.request;
   f.client.fork=function(){const child={...this,client:{scope:'scratch-'+forks.length},parent:this,request:nativeRequest,async dispose(){this.disposed=true;}};forks.push(child);return child;};
   const workspace = new NativeSourceWorkspace({ vscode: f.vscode, client: f.client, configFor: () => f.config });
-  const runner = new JadeWorkspaceRunner({ ...createSemanticWorkspaceTransport(workspace, f.client), configFor: async () => ({ ...f.config, schema: options.schema||'Example' }) });
+  const runner = new JadeWorkspaceRunner({ ...createSemanticWorkspaceTransport(workspace, f.client),
+    reviewWorkingChanges: options.reviewWorkingChanges, configFor: async () => ({ ...f.config, schema: options.schema||'Example' }) });
   return { ...f, workspace, runner, forks };
 }
 test('existing Scratch runner performs one native prepare and actual execution on each invocation', async () => {
@@ -28,6 +48,76 @@ test('existing Scratch runner performs one native prepare and actual execution o
   assert.deepEqual(calls[0].body.semanticSelection, { entityIds: ['native-schema'] });
   assert.ok(calls.every((request,index)=>request.client===f.forks[index].client));assert.ok(f.forks.every(child=>child.disposed)); assert.equal(f.workspace.executing, false);
 });
+test('stock Scratch sends the reviewed Working identity and exact cell without opening a source catalogue', async () => {
+  const f = fixture({ supported: false, flags: { stockWorkingScratch: true, deploymentFromSavedSnapshot: false } });
+  f.config.workingMode = 'existing';
+  f.config.databasePath = 'C:/Working/system';
+  f.config.workingDatabaseDirectory = 'C:/Old';
+  try {
+    const result = await f.runner.run({ document: document(), schema: 'StockProbeSchema' });
+    assert.equal(result.report.executed, true, JSON.stringify(result));
+    assert.deepEqual(f.requests.map(request => request.command), ['working.location', 'workspace.run']);
+    const [review, run] = f.requests;
+    assert.equal(run.body.expectedWorkingIdentity, 'fixture-working');
+    assert.equal(run.body.stockWorkingScratch, true);
+    assert.equal(run.body.config.schema, 'StockProbeSchema');
+    assert.equal(run.body.config.databasePath, 'C:/Working/system');
+    assert.equal(run.body.config.workingDatabaseDirectory, undefined);
+    assert.equal(run.body.code, document().getText());
+    assert.equal(run.body.source, 'untitled:Generic.jade');
+    assert.equal(run.body.sourceSnapshot, undefined);
+    assert.equal(run.client, review.client);
+    assert.equal(f.forks[0].disposed, true);
+    assert.equal(f.workspace.executing, false);
+  } finally { f.workspace.dispose(); }
+});
+
+test('stock Scratch reapplies the reviewed checkout through the same owned connection before running the captured cell', async t => {
+  const f = fixture({ supported:false, flags:{stockWorkingScratch:true}, reviewWorkingChanges: async proposal => {
+    assert.deepEqual(proposal.paths,['schemas/Example/types/Fish.jox']);return true;
+  }, nativeReply: (command,body) => {
+    if (command !== 'workspace.run') return;
+    if (body.applySavedWorkingChanges) return {passed:true,code:0,report:{executed:true}};
+    return {passed:false,code:2,report:{reason:'savedCheckoutNotApplied',executionAttempted:false,
+      canApplyWorkingChanges:true,workingIdentity:'fixture-working',savedCheckoutIdentity:'saved-id',
+      blockingPaths:['schemas/Example/types/Fish.jox'],blockingPathCount:1,omittedBlockingPathCount:0}};
+  } });
+  t.after(()=>f.workspace.dispose());
+  f.config.workingMode='existing';f.config.databasePath='C:/Working/system';
+  const result=await f.runner.run({document:document()});
+  assert.equal(result.report.executed,true);
+  assert.deepEqual(f.requests.map(request=>request.command),['working.location','workspace.run','workspace.run']);
+  const [, preview, apply]=f.requests;
+  assert.equal(preview.client,apply.client);
+  assert.deepEqual(apply.body,{...preview.body,applySavedWorkingChanges:true,expectedSavedCheckoutIdentity:'saved-id'});
+  assert.equal(f.forks[0].disposed,true);
+});
+
+test('Scratch recognizes stock Working inferred from project configuration', async () => {
+  const f = fixture({ supported: false, nativeReply: command => {
+    if (command === 'working.location') return { passed: true, code: 0, body: {
+      workingMode: 'existing', deploymentProvider: 'stock',
+      working: { identity: 'resolved-working', root: 'C:/private/working', installPath: 'C:/Jade-ANSI' }
+    } };
+  } });
+  const probe = f.client.sourceCapabilities;
+  f.client.sourceCapabilities = async function(config) {
+    const capabilities = await probe.call(this, config);
+    capabilities.sourceSemantic.providers[0].stockWorkingScratch = config.workingMode === 'existing';
+    return capabilities;
+  };
+  try {
+    const result = await f.runner.run({ document: document() });
+    assert.equal(result.passed, true, JSON.stringify(result));
+    const [review, run] = f.requests;
+    assert.deepEqual(f.requests.map(request => request.command), ['working.location', 'workspace.run']);
+    assert.equal(run.body.expectedWorkingIdentity, 'resolved-working');
+    assert.equal(run.body.config.workingMode, 'existing');
+    assert.equal(run.client, review.client);
+    assert.equal(f.config.workingMode, undefined);
+  } finally { f.workspace.dispose(); }
+});
+
 test('missing Scratch qualification refuses before native execution and releases operation ownership', async () => {
   const f = fixture({ supported: false }), result = await f.runner.run({ document: document() });
   assert.equal(result.passed, false); assert.match(result.report.error, /Scratch Pad execution/);
