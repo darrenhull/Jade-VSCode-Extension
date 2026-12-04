@@ -121,6 +121,16 @@ function registerWorkspaceOnboarding(vscode,context,services){
      stage='refresh';
      if(result.viewRefreshRequired)throw Object.assign(Error(result.warning||'Working was created, but its view connection changed.'),{result:{...result,passed:false,code:2}});
      accepted=await services.commitCheckout?.(folder,checkout);
+     const report=result.report;
+     if(report?.resumedDeployment===true&&report.pendingChanges===true){
+      const pendingChanges=report.pendingChangesCheck==='completed';
+      const summary=pendingChanges
+       ?'Recovered the previous Working deployment. Newer saved changes still need review. Use Apply Working Changes in Jade Tools to review them.'
+       :'Recovered the previous Working deployment. Jade could not verify whether the saved checkout has newer changes.';
+      log(summary);
+      if(pendingChanges)void vscode.window.showWarningMessage(summary);
+      return{...status,sourceReady:false,...(pendingChanges?{pendingChanges:true}:{}),passed:true,code:0,completed:true,stage:'complete',sourceChoice:'git-first'};
+     }
     }else{
      const result=await services.connectWorking(folder,checkout);
      if(result?.selection!=='working'||result?.readOnly!==true)throw Error('Native Git-first Working reopen was not confirmed.');

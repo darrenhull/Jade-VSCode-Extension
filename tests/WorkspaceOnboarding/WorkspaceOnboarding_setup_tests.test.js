@@ -404,3 +404,26 @@ test('capture-only checkout setup finishes without preparing semantic views or o
  assert.equal(result.viewsReady,false);assert.equal(result.semanticPreparationRequired,true);
  assert.ok(f.logs.some(line=>/on demand|when.*Object Explorer|prepared when/i.test(line)));
 });
+
+for(const [stockOutcome,pendingChangesCheck] of [['retried','completed'],['unchanged','completed'],['retried','unavailable']])
+test('recovered stock setup handles '+stockOutcome+' with '+pendingChangesCheck+' changes check without extra work',async t=>{
+ const f=partialProjectionSetup(t),calls=[];
+ Object.assign(f.services,{
+  initializeCheckout:async()=>{
+   calls.push('recover');
+   return{sourceCapture:{provider:'jox',projectId:'project',snapshotHash:'a'.repeat(64)},semanticPreparationRequired:true,
+    report:{stockOutcome,resumedDeployment:true,pendingChanges:true,pendingChangesCheck}};
+  },
+  commitCheckout:async()=>calls.push('accept'),
+  syncCheckout:async()=>assert.fail('Recovery must not apply newer saved changes'),
+  refreshProject:async()=>assert.fail('Recovery must not prepare source views'),
+  openExplorer:async()=>assert.fail('Recovery must not open Object Explorer')});
+ const result=await f.controller.setup(f.folder.uri);
+ assert.equal(result.passed,true);assert.equal(result.workingPrepared,true);
+ assert.equal(result.sourceReady,false);assert.equal(result.viewsReady,false);
+ const confirmed=pendingChangesCheck==='completed';
+ assert.equal(result.pendingChanges,confirmed?true:undefined);assert.deepEqual(calls,['recover','accept']);
+ assert.ok(f.logs.some(line=>(confirmed?/recovered.*newer saved changes.*review/i:/recovered.*could not verify/i).test(line)));
+ assert.equal(f.calls.some(call=>call[0]==='warning'&&/recovered/i.test(call[1])),confirmed);
+ assert.ok(!f.logs.some(line=>/Working is ready/.test(line)));
+});

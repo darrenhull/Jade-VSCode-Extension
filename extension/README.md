@@ -11,7 +11,7 @@ Download the VSIX for the release you want. In VS Code open **Extensions**, choo
 | [Stable extension 0.23.20](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.20) | Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15), the CLI pinned on the extension's default branch. This is the stable workflow described below. |
 | [GitHub preview 0.23.21-alpha.25](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) | Bundles Jade CLI 0.11.17. Includes the Working-backed Object Explorer, inheritance browsing, and the editor and instance inspection changes in [Preview features](#preview-features). |
 
-This repository builds from the CLI recorded in the checked-in distribution manifest. The current preview bundles Jade CLI 0.11.17, restores inline editing and Scratch Pad access, and opens Testing using available test metadata.
+This checkout pins the published Jade CLI 0.11.18 in the distribution manifest. The alpha.25 preview restores inline editing and Scratch Pad access and opens Testing using available test metadata.
 
 The CLI updater checks for published stable CLI updates on a best-effort schedule of about five minutes. This is not a five-minute delivery guarantee. The updater opens a Draft dependency pull request for review. A later standalone CLI release reaches the extension through a reviewed dependency update and a new extension release.
 
