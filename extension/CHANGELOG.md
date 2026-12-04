@@ -4,7 +4,14 @@
 - Open Scratch Pad from Jade Tools. Choose its schema directly from the saved project without preparing the source index.
 - Discover tests directly from saved JOX in test schemas without starting a source cache rebuild. Running a test resolves its native identity in the selected project.
 - Review and apply saved changes to a linked Working database from Jade Tools. When saved changes block a test or Scratch Pad run, apply them after review and continue the requested run.
+- Check saved changes in the Jade sidebar. Open a diff for an added, modified, or deleted JOX file when Working has a verified local Git baseline.
 - Bundle the published Jade CLI 0.11.18.
+
+# 0.23.21-alpha.36 - Review Working changes and recovery
+
+- Open **Working Changes** in the Jade sidebar and choose **Check Saved Changes**. Review the saved paths and inspect the diff for added, modified, or deleted JOX files when Working has a verified local Git baseline.
+- Recover an interrupted stock Working deployment at its recorded revision. Review any newer saved changes before applying them.
+- View available stock JadeGit timings for database open, deployment, verification, and native loading and reorganisation in the setup output.
 
 # 0.23.21-alpha.24 - Edit Working class members in VS Code
 

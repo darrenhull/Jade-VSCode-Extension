@@ -9,9 +9,9 @@ Download the VSIX for the release you want. In VS Code open **Extensions**, choo
 | Release | What it contains |
 | --- | --- |
 | [Stable extension 0.23.20](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.20) | Bundles [Jade CLI 0.11.15](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.15), the CLI pinned on the extension's default branch. This is the stable workflow described below. |
-| [GitHub preview 0.23.21-alpha.25](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) | Bundles Jade CLI 0.11.17. Includes the Working-backed Object Explorer, inheritance browsing, and the editor and instance inspection changes in [Preview features](#preview-features). |
+| [GitHub preview 0.23.21-alpha.35](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.35) | Includes inline method editing, Scratch Pad, Testing, and reviewed Apply Working Changes for linked Working. |
 
-This checkout pins the published Jade CLI 0.11.18 in the distribution manifest. The alpha.25 preview restores inline method editing, adds inline Copilot review, restores Scratch Pad in Jade Tools, and keeps Testing navigation from rebuilding the source cache.
+This checkout pins the published Jade CLI 0.11.18 in the distribution manifest.
 
 The CLI updater checks for published stable CLI updates on a best-effort schedule of about five minutes. This is not a five-minute delivery guarantee. The updater opens a Draft dependency pull request for review. A later standalone CLI release reaches the extension through a reviewed dependency update and a new extension release.
 
@@ -55,14 +55,14 @@ Read the stage and cause in **Jade Project Setup** when setup fails. Setup may a
 
 ## Preview features
 
-The [alpha.25 GitHub preview](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.25) also includes the [alpha.23 Working hierarchy changes](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.23):
+The GitHub preview includes the [Working hierarchy changes](https://github.com/darrenhull/Jade-VSCode-Extension/releases/tag/v0.23.21-alpha.23) along with inline editing, Scratch Pad, and Testing:
 
 - **Object Explorer** uses the read-only Working connection from Database Objects after an explicit connect. It loads schema and class pages on demand, searches within the selected schema, and opens the saved JOX declaration when present. Expanding a class reads its saved member declarations or shows deployed metadata if the file is missing.
 - **Class Workspace** follows the superclass chain to `RootSchema::Object`. Saved files supply source. Ancestors available only in Working contribute read-only metadata. Saving an ancestor refreshes its source preview while reusing native metadata for the current Working snapshot.
 - **Class Workspace** edits saved JOX methods inline. For inherited methods, **Save file** and **Open Original Source** target the declaring class's JOX. **Edit with Copilot** opens a prompt and review panel in the same view. Suggestions depend on Copilot availability and sign-in. Class Workspace fills the available editor width and keeps the member picker available in narrow groups.
 - Select a Jade test in VS Code **Testing** to open its **Test Workspace** with the selected method and its current session result. Use **Run Test** to run that method and **Open Original Source** to jump to its declaration. If a failed row opens VS Code's failure Peek, use its **Open Test Workspace** action.
 - For a linked stock Working database, **Jade Tools → Apply Working Changes** reviews the saved checkout changes and applies the delta to Working. If a test or Scratch Pad run finds eligible unapplied changes, **Apply Working Changes & Run** reviews the same changes and continues the original run after applying them.
-- Open **Working Changes** beside Object Explorer and choose **Check Saved Changes** to see the reviewed paths. The view shows recovery status and exact revisions when supported by the CLI. A file opens a diff when Working has a verified baseline in the local Git checkout.
+- In the source under review, open **Working Changes** beside Object Explorer and choose **Check Saved Changes**. The view shows recovery status and exact revisions when supported by the CLI. Open an added, modified, or deleted file to see its diff when Working has a verified baseline in the local Git checkout.
 - **Database Objects** checks the selected instance's saved class path without starting whole-checkout source preparation. **Open class source** opens the corresponding saved file. For a class shown under a different schema, Object Explorer checks its exact declaring schema. When source is unavailable, the UI reports the paths it checked.
 
 See [native class search and paging tracking](https://github.com/darrenhull/Jade-VSCode-Extension/issues/15). Jade Tools is independent of Jade Software.
