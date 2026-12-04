@@ -63,4 +63,22 @@ test('Working diff reads the exact reviewed Git blob and saved disk bytes', asyn
   await commands.get(action.command)(...action.arguments);
   assert.equal(gitActivations, 1);
   assert.deepEqual(sides.map(uri => contents.provideTextDocumentContent(uri)), expected);
+
+  const addedPath = 'schemas/Demo/types/Added.jox';
+  const added = '<Class name="Added"/>\n';
+  fs.writeFileSync(path.join(root, ...addedPath.split('/')), added);
+  assert.deepEqual(await readDiff(folder, root, deployed, addedPath, gitPath), ['', added]);
+
+  fs.unlinkSync(file);
+  assert.deepEqual(await readDiff(folder, root, deployed, relativePath, gitPath), ['<Class name="Fish"/>\n', '']);
+  await assert.rejects(readDiff(folder, root, deployed, 'schemas/Demo/types/Neither.jox', gitPath), /no file in either/iu);
+
+  const types = path.dirname(file);
+  fs.unlinkSync(path.join(root, ...addedPath.split('/')));
+  fs.rmdirSync(types);
+  assert.deepEqual(await readDiff(folder, root, deployed, relativePath, gitPath), ['<Class name="Fish"/>\n', '']);
+  const target = path.join(root, 'empty');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, types, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(readDiff(folder, root, deployed, relativePath, gitPath), /saved path contains a link/iu);
 });
