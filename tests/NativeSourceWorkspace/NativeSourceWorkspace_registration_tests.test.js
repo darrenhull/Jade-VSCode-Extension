@@ -2,6 +2,17 @@
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const { registerJoxWorkspace } = require('../../extension/src/register-jox-workspace');
 const { setup } = require('./fixtures/vscode.cjs');
+test('Jade Find References runs standard navigation on the active raw JOX editor', async () => {
+  const f = setup();
+  let requests = 0;
+  f.commands.set('editor.action.referenceSearch.trigger', () => { requests++; });
+  registerJoxWorkspace(f.vscode, f.context, { client: f.client, configFor: () => f.config });
+  f.vscode.window.activeTextEditor = { document: { languageId: 'jade-jox', uri: f.vscode.Uri.file('C:/working/Widget.jox') } };
+  await f.vscode.commands.executeCommand('jadeNative.showReferences');
+  assert.equal(requests, 1);
+  assert.equal(f.requests.length, 0);
+});
+
 test('changing workspace folders invalidates the tree without preparing its saved sources', async () => {
   const f = setup(), registered = registerJoxWorkspace(f.vscode, f.context, { client: f.client, configFor: () => f.config });
   let invalidations=0;

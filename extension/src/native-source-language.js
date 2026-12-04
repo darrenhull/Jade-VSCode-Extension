@@ -2,6 +2,12 @@
 const path = require('node:path');
 const { savedJoxMethodDefinition } = require('./saved-jox-method-definition');
 const { findSavedJoxImplementations } = require('./saved-jox-implementations');
+const { findSavedJoxReferences, savedJoxSourceHash } = require('./saved-jox-references');
+
+const searches = {
+  references: { title: 'Find All References', label: 'reference', find: findSavedJoxReferences },
+  implementation: { title: 'Go to Implementation', label: 'implementation', find: findSavedJoxImplementations }
+};
 
 function savedPosition(text, offset) {
   const lines = text.slice(0, offset).split(/\r\n|\r|\n/);
@@ -50,58 +56,62 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
     }
   }
 
-  function unavailable(action) {
-    const title = action === 'references' ? 'Find All References' : 'Go to Implementation';
-    notice('Jade ' + title + ' needs native method resolution, which this CLI does not supply for JOX.');
+  function matchesSavedLocation(document, item, selection) {
+    if (document.isDirty) return false;
+    return item.sourceHash ? savedJoxSourceHash(document.getText()) === item.sourceHash : document.getText(selection) === item.method;
   }
 
-  async function savedImplementations(document, position, token, project, isCurrent) {
+  async function savedLocations(search, document, position, { token, project, isCurrent, includeDeclaration } = {}) {
     const version = document.version;
     const current = () => !token?.isCancellationRequested && !document.isClosed && !document.isDirty &&
       document.version === version && (!isCurrent || isCurrent());
     if (!current()) {
-      if (document.isDirty) notice('Jade Go to Implementation uses saved JOX. Save your unsaved edits to verify this location.');
+      if (document.isDirty && !token?.isCancellationRequested)
+        notice('Jade ' + search.title + ' uses saved JOX. Save your unsaved edits to verify this location.');
       return [];
     }
     try {
       const owner = project || workspace.projectForUri(document.uri);
       const definition = await savedDefinition(document, position, token, owner, isCurrent);
       if (!definition || !current()) return [];
-      const result = await findSavedJoxImplementations(owner, definition.exact, { token, isCurrent: current });
+      const result = await search.find(owner, definition.exact, { token, isCurrent: current, includeDeclaration });
       if (result.cancelled || !current()) return [];
       const locations = [];
       for (const item of result.locations) {
         const uri = vscode.Uri.file(item.origin.file), selection = range(item.range);
         const opened = openedFile(uri);
-        if (opened && (opened.isDirty || opened.getText(selection) !== item.method)) continue;
+        if (opened && !matchesSavedLocation(opened, item, selection)) continue;
         locations.push({ item, location: new vscode.Location(uri, selection) });
       }
-      if (result.incomplete || locations.length !== result.locations.length)
-        notice(result.reason || 'Some saved implementations could not be verified because an editor changed.');
+      if (result.incomplete || locations.length !== result.locations.length) {
+        const status = result.reason || 'Some saved locations could not be verified because an editor changed.';
+        notice(locations.length ? status : 'No confirmed saved ' + search.label + 's found. ' + status);
+      }
       return locations;
     } catch (error) {
-      if (current()) notice('Jade could not verify saved implementations. ' + error.message);
+      if (current()) notice('Jade could not verify saved ' + search.label + 's. ' + error.message);
       return [];
     }
   }
 
   async function navigateSavedMethod(action, { document, position, project, isCurrent }) {
     if (isCurrent && !isCurrent()) return;
-    if (action === 'references') return unavailable(action);
-    if (action === 'implementation') {
+    if (action === 'references' || action === 'implementation') {
+      const search = searches[action];
       const version = document.version;
       const current = () => !document.isClosed && !document.isDirty && document.version === version && (!isCurrent || isCurrent());
-      const results = await savedImplementations(document, position, undefined, project, isCurrent);
+      const results = await savedLocations(search, document, position, { project, isCurrent });
       if (!results.length || !current()) return;
       const choice = results.length === 1 ? results[0] : await vscode.window.showQuickPick(results.map(result => ({
-        ...result, label: result.item.method, description: result.item.origin.schema + '::' + result.item.origin.name
-      })), { placeHolder: 'Select a verified saved implementation' });
+        ...result, label: result.item.method,
+        description: result.item.origin.schema + '::' + result.item.origin.name + ' · line ' + (result.item.range.start.line + 1)
+      })), { placeHolder: 'Select a verified saved ' + search.label });
       if (!choice || !current()) return;
       const { uri, range: selection } = choice.location;
       const target = openedFile(uri) || await vscode.workspace.openTextDocument(uri);
       if (!current()) return;
-      if (target.isDirty || target.getText(selection) !== choice.item.method) {
-        notice('The implementation editor changed before Jade could open its saved declaration.');
+      if (!matchesSavedLocation(target, choice.item, selection)) {
+        notice('The editor changed before Jade could open its saved ' + search.label + '.');
         return;
       }
       const visible = vscode.window.visibleTextEditors?.find(editor => editor.document === target);
@@ -181,7 +191,15 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
   if (vscode.languages.registerImplementationProvider) {
     context.subscriptions.push(vscode.languages.registerImplementationProvider(savedSelector, {
       async provideImplementation(document, position, token) {
-        return (await savedImplementations(document, position, token)).map(result => result.location);
+        return (await savedLocations(searches.implementation, document, position, { token })).map(result => result.location);
+      }
+    }));
+  }
+  if (vscode.languages.registerReferenceProvider) {
+    context.subscriptions.push(vscode.languages.registerReferenceProvider(savedSelector, {
+      async provideReferences(document, position, options, token) {
+        const results = await savedLocations(searches.references, document, position, { token, includeDeclaration: options?.includeDeclaration });
+        return results.length ? results.map(result => result.location) : undefined;
       }
     }));
   }

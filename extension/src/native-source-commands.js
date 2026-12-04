@@ -68,6 +68,12 @@ function registerNativeSourceCommands(vscode, context, workspace, testing, { rep
   };
   for (const command of ['jadeNative.runLocalTests', 'jadeNative.executeLocalTests'])
     context.subscriptions.push(vscode.commands.registerCommand(command, runTests));
+  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.showReferences', () => {
+    const document = vscode.window.activeTextEditor?.document;
+    if (document?.languageId !== 'jade-jox' || document.uri.scheme !== 'file')
+      throw Error('Open a saved JOX method or use Find All References in Class Workspace.');
+    return vscode.commands.executeCommand('editor.action.referenceSearch.trigger');
+  }));
   // Keep unqualified actions explicit rather than falling through to the CLS
   // loader, legacy baseline pipeline or a different database target.
   const unavailable = new Map([
@@ -77,8 +83,7 @@ function registerNativeSourceCommands(vscode, context, workspace, testing, { rep
     ['jadeNative.pullSelectedClassFromSource', 'JOX extraction is not yet supported by the bundled native provider.'],
     ['jadeNative.extractAllSources', 'JOX extraction is not yet supported by the bundled native provider.'],
     ['jadeNative.verifyWorkingSourceBaseline', 'JOX uploads saved changes directly; the legacy CLS baseline verification action is unavailable.'],
-    ['jadeNative.showCallHierarchy', 'Project call hierarchy is not yet supplied by the native source provider.'],
-    ['jadeNative.showReferences', 'Project references are not yet supplied by the native source provider.']
+    ['jadeNative.showCallHierarchy', 'Project call hierarchy is not yet supplied by the native source provider.']
   ]);
   for (const [command, message] of unavailable) context.subscriptions.push(vscode.commands.registerCommand(command, () => { throw Error(message); }));
   return { build, runTests };

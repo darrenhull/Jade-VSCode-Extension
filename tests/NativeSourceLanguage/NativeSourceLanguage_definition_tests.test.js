@@ -91,8 +91,8 @@ test('raw JOX Definition never guesses at comments, foreign receivers or missing
     const offset = source.indexOf(item) + item.lastIndexOf(method);
     assert.equal(await raw.provideDefinition(document, offset), undefined, item);
   }
-  await navigation.navigateSavedMethod('references', { document, project, position: source.indexOf('self.act(') });
-  assert.match(messages.at(-1), /references.*native/i);
+  await navigation.navigateSavedMethod('references', { document, project, position: source.indexOf('self.act(') + 'self.'.length });
+  assert.match(messages.at(-1), /typed or dynamic/i);
   document.isDirty = true;
   assert.equal(await raw.provideDefinition(document, source.indexOf('self.act(') + 'self.'.length), undefined);
   assert.match(messages.at(-1), /saved JOX.*unsaved/i);
