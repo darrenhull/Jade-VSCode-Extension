@@ -43,7 +43,11 @@ function profileHtml(identity, result, renderId) {
   const format = new Intl.NumberFormat();
   const rows = result.rows.map((row, index) => ({ row, index })).sort((a, b) =>
     b.row.selfElapsedMilliseconds - a.row.selfElapsedMilliseconds || qualified(a.row).localeCompare(qualified(b.row)));
-  const headers = ['Method', 'Calls', 'Self elapsed (ms)', 'Inclusive elapsed (ms)'];
+  const headers = [{ label: 'Method' }, { label: 'Calls' },
+    { label: 'Self elapsed (ms)', help: 'About self elapsed time',
+      detail: 'Total elapsed time spent inside this method across all its calls, excluding time in methods it calls.' },
+    { label: 'Inclusive elapsed (ms)', help: 'About inclusive elapsed time',
+      detail: 'Total elapsed time across all calls to this method, including time in methods it calls.' }];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
@@ -59,21 +63,41 @@ function profileHtml(identity, result, renderId) {
  button:focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:3px; }
  td button { text-align:left; overflow-wrap:anywhere; color:var(--vscode-textLink-foreground); }
  td button:hover { text-decoration:underline; }
- th[aria-sort="ascending"] button::after { content:" ▲"; } th[aria-sort="descending"] button::after { content:" ▼"; }
+ th[aria-sort="ascending"] > button[data-column]::after { content:" ▲"; }
+ th[aria-sort="descending"] > button[data-column]::after { content:" ▼"; }
+ .timing-help { display:inline-grid; place-items:center; border:1px solid var(--vscode-descriptionForeground);
+   border-radius:50%; width:1.2em; height:1.2em; margin-inline-start:.5em; font-size:.9em; color:var(--vscode-descriptionForeground); }
+ .timing-help:hover,.timing-help:focus-visible { color:var(--vscode-textLink-foreground); border-color:currentColor; }
+ .timing-tip { position:fixed; inset:0 auto auto 0; margin:0; box-sizing:border-box; width:min(18rem,calc(100vw - 16px));
+   padding:.65em .85em; font:inherit; line-height:1.45; color:var(--vscode-editorHoverWidget-foreground,var(--vscode-foreground));
+   background:var(--vscode-editorHoverWidget-background); border:1px solid var(--vscode-editorHoverWidget-border);
+   border-radius:4px; box-shadow:0 2px 8px var(--vscode-widget-shadow); }
 </style></head>
 <body><main><header><h1>Jade Test Profile</h1><p id="test">${escape(qualified(identity))}</p></header>
 <section class="summary" aria-label="Result"><p><strong>${escape(result.status)}</strong>${result.test ? ' · ' + escape(result.test) : ''}</p>
 ${result.processId ? '<p>' + format.format(result.rows.length) + ' of ' + format.format(result.methodCount) + ' methods · Process ' + format.format(result.processId) + '</p>' : ''}
 ${result.message ? '<p>' + escape(result.message) + '</p>' : ''}</section>
-${rows.length ? `<div class="table"><table aria-label="Profiled methods"><thead><tr>${headers.map((label, index) =>
-    '<th scope="col" aria-sort="' + (index === 2 ? 'descending' : 'none') + '"><button type="button" data-column="' + index + '">' + label + '</button></th>').join('')}</tr></thead>
+${rows.length ? `<div class="table"><table aria-label="Profiled methods"><thead><tr>${headers.map(({ label, help }, index) =>
+    '<th scope="col" aria-sort="' + (index === 2 ? 'descending' : 'none') + '"><button type="button" data-column="' + index + '">' + label + '</button>' +
+    (help ? '<button type="button" class="timing-help" popovertarget="timing-help-' + index + '" aria-label="' + help + '" aria-describedby="timing-help-' + index + '">?</button>' : '') + '</th>').join('')}</tr></thead>
 <tbody>${rows.map(({ row, index }) => `<tr><td><button type="button" data-index="${index}">${escape(qualified(row))}</button></td>${['calls', ...durationFields].map(field =>
-    '<td data-value="' + row[field] + '">' + format.format(row[field]) + '</td>').join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+    '<td data-value="' + row[field] + '">' + format.format(row[field]) + '</td>').join('')}</tr>`).join('')}</tbody></table></div>
+${headers.map(({ detail }, index) => detail ? '<p id="timing-help-' + index + '" class="timing-tip" popover>' + detail + '</p>' : '').join('')}` : ''}
 </main><script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
 const table = document.querySelector('table');
+for (const button of document.querySelectorAll('.timing-help')) {
+  const tip = button.popoverTargetElement;
+  tip?.addEventListener('toggle', ({ newState }) => {
+    if (newState !== 'open') return;
+    const anchor = button.getBoundingClientRect();
+    const { width, height } = tip.getBoundingClientRect(), gap = 8;
+    tip.style.left = Math.max(gap, Math.min(anchor.right - width, innerWidth - width - gap)) + 'px';
+    tip.style.top = Math.max(gap, anchor.bottom + height + gap <= innerHeight ? anchor.bottom + gap : anchor.top - height - gap) + 'px';
+  });
+}
 table?.addEventListener('click', ({ target }) => {
-  const button = target.closest('button');
+  const button = target.closest('button[data-index],button[data-column]');
   if (!button) return;
   if (button.dataset.index !== undefined) {
     vscode.postMessage({ command: 'openMethod', index: Number(button.dataset.index), renderId: '${renderId}' });

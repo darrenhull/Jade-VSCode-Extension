@@ -36,6 +36,15 @@ test('profile panel passes only a current rendered row to Class Workspace naviga
   view.show(project, identity, completed);
   const id = /renderId: '([^']+)'/u.exec(panel.webview.html)[1];
   assert.match(panel.webview.html, /Inclusive elapsed \(ms\)/u);
+  for (const [column, label, copy] of [[2, 'Self', /excluding time in methods it calls/u],
+    [3, 'Inclusive', /including time in methods it calls/u]]) {
+    const header = new RegExp('data-column="' + column + '">' + label + ' elapsed \\(ms\\)</button>\\s*' +
+      '<button[^>]+popovertarget="timing-help-' + column + '"[^>]+aria-label="About ' + label.toLowerCase() + ' elapsed time"', 'u');
+    assert.match(panel.webview.html, header);
+    assert.match(panel.webview.html, copy);
+  }
+  assert.match(panel.webview.html, /target\.closest\('button\[data-index\],button\[data-column\]'\)/u);
+  assert.match(panel.webview.html, /th\[aria-sort="descending"\] > button\[data-column\]::after/u);
   await receive({ command: 'openMethod', index: 1, renderId: id });
   await receive({ command: 'openMethod', index: 0, renderId: id });
   assert.deepEqual(opened, [[project, method]]);
