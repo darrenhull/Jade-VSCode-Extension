@@ -71,6 +71,27 @@ test('raw JOX Definition opens the same schema-qualified saved declaration from 
   }
 });
 
+test('the source signature name resolves through escaped JOX and CDATA in both editor routes', async t => {
+  for (const header of [
+    '<![CDATA[// start in a comment\r\n  start(value: Integer);',
+    '// start &lt; comment\r\n  &#115;tart(value: Integer);'
+  ]) {
+    const text = source.replace('<![CDATA[start();', header).replace('end;]]></source>', header.startsWith('<!') ? 'end;]]></source>' : 'end;</source>');
+    const { raw, document, navigation, project, opened } = await fixture(t, text);
+    const position = text.indexOf('tart(value');
+    const start = text.indexOf('name="start"') + 'name="'.length;
+    const result = await raw.provideDefinition(document, position);
+    assert.equal(result.uri, document.uri);
+    assert.deepEqual({ ...result.range }, { start, end: start + 'start'.length });
+    await navigation.navigateSavedMethod('definition', { document, position, project });
+    assert.deepEqual(opened[0].options.selection, result.range);
+    for (const marker of ['start in a comment', 'start &lt;', 'value: Integer', 'Integer);']) {
+      const other = text.indexOf(marker);
+      if (other >= 0) assert.equal(await raw.provideDefinition(document, other), undefined);
+    }
+  }
+});
+
 test('escaped JOX and inline navigation select the exact declaration without changing the document', async t => {
   const escaped = source.replace('<![CDATA[', '').replace(']]>', '')
     .replace('  self.act();', '  if count &lt; 2 and greeting = &apos;&#x1F642;&apos; then self.act(); endif;');

@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { lexSource, signature } = require('./source-lex');
 const { loadSelectedJoxClass, rawSavedMethodOffset } = require('./selected-jox-class');
 const { canReadDirectCalls, directCalls, plainClass, resolveSavedDirectCall, savedMethodDeclaration } = require('./saved-jox-direct-calls');
 const { savedJoxInterfaceDefinition } = require('./saved-jox-interface-definition');
@@ -27,6 +28,13 @@ function methodPosition(text, member, offset) {
   return raw === member.text ? offset - start : decodedOffset(text, member, offset);
 }
 
+function isSignatureName(member, position) {
+  const { code } = lexSource(member.text);
+  const start = code.search(/\S/u);
+  return start >= 0 && position >= start && position < start + member.name.length &&
+    signature(code)?.name === member.name;
+}
+
 async function savedJoxMethodDefinition(project, document, offset, isCurrent) {
   const editorFile = document.uri.fsPath;
   const typeDirectory = path.dirname(editorFile);
@@ -42,9 +50,10 @@ async function savedJoxMethodDefinition(project, document, offset, isCurrent) {
   const own = savedMethodDeclaration(snapshot.text, current);
   if (!own) return;
   if (offset >= own.start && offset < own.end) return { ...own, origin: snapshot };
-  if (!plainClass(snapshot)) return;
   const position = methodPosition(snapshot.text, current, offset);
   if (position === undefined) return;
+  if (isSignatureName(current, position)) return { ...own, origin: snapshot };
+  if (!plainClass(snapshot)) return;
   for (const call of directCalls(current, (_name, start, end) => start <= position && position < end)) {
     return resolveSavedDirectCall(snapshot, call.name, isCurrent);
   }

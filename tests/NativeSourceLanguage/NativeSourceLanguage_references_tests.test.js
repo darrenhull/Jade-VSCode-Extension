@@ -26,7 +26,8 @@ async function fixture(t) {
   function method(name, code) {
     return '<JadeMethod name="' + name + '"><source><![CDATA[' + name + '();\r\nbegin\r\n' + code + '\r\nend;]]></source></JadeMethod>';
   }
-  const text = '<Class name="Base"><JadeMethod name="work"/>' + method('own', '  self.work();') + '</Class>';
+  const text = '<Class name="Base"><JadeMethod name="work"><source>work(); begin end;</source></JadeMethod>' +
+    method('own', '  self.work();') + '</Class>';
   const filename = await save('Exact/types/Base.jox', text);
   await save('Child.jox', '<Schema name="Child"><superschema name="Exact"/></Schema>');
   await save('Child/types/Child.jox', '<Class name="Child"><superclass name="Base"/>' +
@@ -41,7 +42,7 @@ async function fixture(t) {
     offsetAt: position => position, positionAt: position => position };
   const position = text.indexOf('name="work"') + 'name="'.length;
   const target = await savedJoxMethodDefinition(project, document, position, () => true);
-  return { document, position, project, target, save };
+  return { document, position: text.indexOf('work();'), project, target, save };
 }
 
 test('references return only confirmed local and inherited callers for the exact declaration', async t => {

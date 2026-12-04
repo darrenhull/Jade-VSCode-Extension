@@ -119,6 +119,9 @@ test('missing package data and duplicate mappings are partial, and cancelled wor
 
 test('standard and inline Go to Implementation share the saved declaration and exact method range', async t => {
   const f = await fixture(t);
+  const source = '<JadeInterface name="IJob"><JadeInterfaceMethod name="execute"><source>execute();</source></JadeInterfaceMethod></JadeInterface>';
+  await f.write('Contracts/types/IJob', source);
+  const position = source.indexOf('execute();');
   await f.link('Jobs', 'Scheduler', 'runJob', 'IJob::execute');
   await f.link('Client', 'UnknownPackage', 'execute', 'Missing::IJob::execute');
   const notices = [], opened = [];
@@ -150,17 +153,30 @@ test('standard and inline Go to Implementation share the saved declaration and e
   };
   const language = registerNativeSourceLanguage(vscode, { subscriptions: [] }, { projectForUri: () => f.project });
   const document = { version: 1, uri: vscode.Uri.file(f.target.origin.file),
-    getText: () => f.target.origin.text, offsetAt: offset => offset, positionAt: offset => offset };
-  const locations = await implementation.provideImplementation(document, f.target.start);
+    getText: () => source, offsetAt: offset => offset, positionAt: offset => offset };
+  const locations = await implementation.provideImplementation(document, position);
   assert.equal(locations.length, 1);
   assert.equal(path.basename(locations[0].uri.fsPath), 'Scheduler.jox');
   assert.match(notices.at(-1), /could not be verified/);
-  await language.navigateSavedMethod('implementation', { document, position: f.target.start, project: f.project });
+  await language.navigateSavedMethod('implementation', { document, position, project: f.project });
   assert.deepEqual(opened[0].options.selection, locations[0].range);
+
+  const signature = '<source><![CDATA[work(): Integer;\r\nbegin\r\nreturn 1;\r\nend;]]></source>';
+  await f.write('Contracts/types/Entry', '<Class name="Entry"><JadeMethod name="work">' + signature + '</JadeMethod></Class>');
+  await f.write('Jobs/types/ConcreteEntry', '<Class name="ConcreteEntry"><superclass name="Entry"/><JadeMethod name="work">' +
+    signature + '</JadeMethod></Class>');
+  const base = await loadSelectedJoxClass(f.project.provider.root, {}, { schema: 'Contracts', name: 'Entry' });
+  const baseDocument = { ...document, uri: vscode.Uri.file(base.file), getText: () => base.text };
+  const basePosition = base.text.indexOf('work():');
+  const overrides = await implementation.provideImplementation(baseDocument, basePosition);
+  assert.deepEqual(overrides.map(item => path.basename(item.uri.fsPath)), ['ConcreteEntry.jox']);
+  await language.navigateSavedMethod('implementation', { document: baseDocument, position: basePosition, project: f.project });
+  assert.deepEqual(opened[1].options.selection, overrides[0].range);
+
   changeOnOpen = true;
-  await language.navigateSavedMethod('implementation', { document, position: f.target.start, project: f.project });
-  assert.equal(opened.length, 1);
+  await language.navigateSavedMethod('implementation', { document, position, project: f.project });
+  assert.equal(opened.length, 2);
   document.isDirty = true;
-  assert.deepEqual(await implementation.provideImplementation(document, f.target.start), []);
-  assert.equal(opened.length, 1);
+  assert.deepEqual(await implementation.provideImplementation(document, position), []);
+  assert.equal(opened.length, 2);
 });
