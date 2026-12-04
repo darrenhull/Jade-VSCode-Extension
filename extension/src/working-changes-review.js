@@ -54,4 +54,4 @@ async function withApprovedWorkingChanges(result, { token, review, validate, ret
     expectedSavedCheckoutIdentity: proposal.savedCheckoutIdentity });
 }
 
-module.exports = { confirmWorkingChanges, withApprovedWorkingChanges };
+module.exports = { confirmWorkingChanges, withApprovedWorkingChanges, workingChangesProposal, displayPath };

@@ -27,13 +27,15 @@ function registerNativeSourceCommands(vscode, context, workspace, testing, { rep
   };
   for (const command of ['jadeNative.compileClass', 'jadeNative.buildWorkspace', 'jadeNative.checkFile'])
     context.subscriptions.push(vscode.commands.registerCommand(command, build));
-  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.applyWorkingChanges', async () => {
+  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.applyWorkingChanges', async target => {
     const folders = workspace.folders();
     if (!folders.length) throw Error('Open a Jade project before applying saved changes.');
     const active = vscode.window.activeTextEditor?.document.uri;
     const selected = active && vscode.workspace.getWorkspaceFolder(active);
-    const folder = folders.find(candidate => candidate.uri.toString() === selected?.uri.toString()) ||
+    const folder = target ? folders.find(candidate => candidate.uri.toString() === target.toString()) :
+      folders.find(candidate => candidate.uri.toString() === selected?.uri.toString()) ||
       (folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Choose the Jade project to update' }));
+    if (!folder && target) throw Error('This Jade project is no longer open.');
     if (!folder) return;
     const project = workspace.project(folder);
     output.show(true);
@@ -42,7 +44,7 @@ function registerNativeSourceCommands(vscode, context, workspace, testing, { rep
         let declined = false;
         progress.report?.({ message: 'Checking saved changes against Working' });
         const result = await workspace.applyWorkingChanges(project, {
-          token, output: text => output.append(text),
+          token, output: text => output.append(text), ...(target ? { includeWorkingChanges: true } : {}),
           reviewWorkingChanges: async proposal => {
             const accepted = await confirmWorkingChanges(vscode, proposal, { run: false });
             declined = !accepted;

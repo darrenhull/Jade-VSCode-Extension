@@ -69,6 +69,11 @@
           "name": "Object Explorer"
         },
         {
+          "id": "jadeNative.workingChanges",
+          "name": "Working Changes",
+          "visibility": "collapsed"
+        },
+        {
           "id": "jadeNative.objects",
           "name": "Database Objects"
         },

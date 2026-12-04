@@ -519,9 +519,18 @@ class NativeSourceProvider {
     return results;
   }
 
-  async applyWorkingChanges({ token, output, reviewWorkingChanges }) {
+  async workingChangesStatus() {
+    if ((await this.capability()).stockWorkingChangesStatus !== true) return;
+    const connection = this.connection;
+    this.validateContext();
+    this.assertConnection(connection);
+    return this.requestExecution('working.changesStatus', { cwd: this.root, config: clone(this.config) }, {}, connection);
+  }
+
+  async applyWorkingChanges({ token, output, reviewWorkingChanges, includeWorkingChanges }) {
     if (token?.isCancellationRequested) return { passed: false, code: 130, cancelled: true };
-    if ((await this.capability()).stockWorkingApplySavedChanges !== true)
+    const capabilities = await this.capability();
+    if (capabilities.stockWorkingApplySavedChanges !== true)
       throw Error('Update Jade Tools to apply saved changes directly to stock Working.');
     if (token?.isCancellationRequested) return { passed: false, code: 130, cancelled: true };
     const connection = this.connection;
@@ -529,7 +538,8 @@ class NativeSourceProvider {
     verify();
     const body = { cwd: this.root, config: clone(this.config) };
     const request = additions => this.requestExecution('working.applySavedChanges', { ...body, ...additions }, { token, output }, connection);
-    const result = await withApprovedWorkingChanges(await request(), {
+    const preview = includeWorkingChanges && capabilities.stockWorkingChangesStatus === true ? { includeWorkingChanges: true } : {};
+    const result = await withApprovedWorkingChanges(await request(preview), {
       token, review: reviewWorkingChanges, validate: verify, retry: request
     });
     const applied = result.report?.appliedWorkingChanges;
