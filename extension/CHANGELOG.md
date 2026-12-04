@@ -3,7 +3,8 @@
 - Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.
 - Open Scratch Pad from Jade Tools. Choose its schema directly from the saved project without preparing the source index.
 - Discover tests directly from saved JOX in test schemas without starting a source cache rebuild. Running a test resolves its native identity in the selected project.
-- Bundle the published Jade CLI 0.11.17.
+- Review and apply saved changes to a linked Working database from Jade Tools. When saved changes block a test or Scratch Pad run, apply them after review and continue the requested run.
+- Bundle the published Jade CLI 0.11.18.
 
 # 0.23.21-alpha.24 - Edit Working class members in VS Code
 

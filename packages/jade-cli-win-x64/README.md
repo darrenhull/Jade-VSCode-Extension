@@ -1,12 +1,10 @@
 # Jade CLI — native C++
 
-## Latest release · [0.11.16](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.16)
+## Latest release · [0.11.17](https://github.com/darrenhull/Jade-CLI/releases/tag/v0.11.17)
 
-- Set Up Project reports the underlying JadeGit deployment-planning error and includes the saved JOX path when JadeGit supplies it.
-- Existing ANSI Working Setup applies supported saved class, method and property changes. It advances the recorded checkout after Jade verifies the affected schemas and methods.
-- Repeating Setup on an unchanged checkout skips the load. Setup can reconcile the selected Working database without preparing the full source catalogue.
-
-This source tree also documents the proposed 0.11.17 stock JadeGit setup and Existing Working catalogue and hierarchy. For the 0.11.16 package, use the bundled setup behavior described below.
+- Set Up Project uses the installed stock JadeGit to apply saved JOX additions, edits and removals to the selected Existing Working database.
+- Existing Working catalogue pages load deployed schemas and selected classes on demand over a retained read-only connection.
+- Working class hierarchy follows deployed superclasses, including system ancestors, and pages their declarations.
 
 `jade-cli.exe` is a native Windows C++ executable. Command handling, configuration discovery, the shared broker, dependency selection, Working database preparation and build/test orchestration run in C++. There is no embedded Node runtime, JavaScript engine or Python process in the CLI.
 
@@ -284,6 +282,10 @@ Existing Working supports read-only database inspection via `inspect.catalog`. R
 For Existing Working, `inspect.hierarchy` uses the same inspection consumer as `inspect.catalog`. Pass the selected class `oid`, `schema` and `name` with the catalogue `snapshotId` and `connectionEpoch` in `args`. The response follows the deployed superclass chain and gives each row a native identity and its declaring identity. Use `ownerOid` to page declared properties, references, methods, type methods or constants for an ancestor. An optional `kind` narrows the page to that declaration kind. Each page contains at most 100 declarations and includes `nextOffset` for continuation. The hierarchy query reads Working metadata and does not prepare a Git source catalogue or return system member bodies.
 
 Preview JOX checkout setup with `working.location`. Pass the reviewed Working identity as `expectedWorkingIdentity`, the returned `deploymentProvider`, and `overwriteWorkingChanges: true` to `working.initialize`. Stock JadeGit loads the frozen saved checkout into a clean Existing Working database or applies it to a clean Working database already linked to the repository. Setup checks that the native deployment settled at the exact saved input before reporting success. First-time setup and later stock synchronization both use Set Up Project.
+
+For selected stock tests, send the schema, class and method names in `savedTestIdentities` to `test`. When the provider advertises `stockWorkingTestBatchVersion: 2`, include that field in the request to run schemas sequentially in one installed Jade client after a separate Working verification. The CLI verifies the saved Git revision and skips the semantic source catalogue and source deployment. Apply saved changes through Set Up Project before testing a different revision.
+
+In a version 2 stock run, `testTimeoutSeconds` defaults to 120 seconds. The CLI gives verification and installed execution their own allowances, then resets the installed execution allowance whenever a schema finishes with a verified native test report. Console output does not extend it. An explicit `timeoutMilliseconds` instead sets one fixed deadline across native verification and execution. If the allowance expires, the report identifies the unfinished schema and retains results from completed schemas.
 
 Stock setup uses locally available JOX under the repository-root `schemas/` directory. To use the previous managed reconciliation route, set `"joxDeploymentProvider": "bundled"` in `jade.json`. That route supports repository-relative `schemaPath` values ending in lowercase `schemas`, such as `"src/schemas"`. The separate database-backed workflow uses `workingMode: "source-backed"`.
 
