@@ -73,6 +73,70 @@ test('container Run, the inline Run All action and global Run All each use one q
 const largeStockIdentities = count => Array.from({length: count}, (_, index) => ({
  schema: 'Example', class: 'Type' + Math.floor(index / 90), method: 'test' + index
 }));
+test('Profile This Test runs one qualified selection and keeps an assertion failure with its profile', async () => {
+ let stale = false;
+ const identities = largeStockIdentities(2);
+ const h = stockTestingHost(identities, { stockWorkingTestBatchVersion: 2, stockWorkingTestBatchMaxTests: 16384,
+  stockWorkingTestProfile: true }, (command, request) => {
+  assert.equal(command, 'test');
+  if (stale) return { passed: false, code: 2, report: { reason: 'savedCheckoutNotApplied', executionAttempted: false,
+   canApplyWorkingChanges: true, workingIdentity: 'working', savedCheckoutIdentity: 'saved', blockingPaths: ['schemas/Example/types/Type0.jox'],
+   blockingPathCount: 1, omittedBlockingPathCount: 0 } };
+  return { passed: false, code: 1, report: { tests_completed: true, cleanup_complete: true,
+   results: request.savedTestIdentities.map(identity => ({ ...identity, status: 'failed', message: 'Assertion failed' })),
+   ...(request.profileSelectedTest ? { testProfile: { status: 'complete', version: 1, durationUnit: 'milliseconds',
+    processId: 42, methodCount: 1, truncated: false, rows: [{ ...request.savedTestIdentities[0], calls: 3,
+     selfElapsedMilliseconds: 2, totalElapsedMilliseconds: 4 }] } } : {}) } };
+ });
+ const notices = [], panels = [];
+ h.vscode.window.showWarningMessage = async message => { notices.push(message); };
+ h.vscode.window.createWebviewPanel = () => {
+  const panel = { webview: { cspSource: 'test:', onDidReceiveMessage: () => ({ dispose() {} }) }, onDidDispose: () => ({ dispose() {} }), reveal() {} };
+  panels.push(panel); return panel;
+ };
+ await h.registered.testing.discover();
+ const root = h.registered.testing.controller.items.get(h.folder.uri.toString());
+ const items = []; root.children.forEach(item => items.push(item));
+ const profile = h.commands.get('jadeNative.profileSelectedTest');
+ assert.equal(typeof profile, 'function');
+ await profile(root);
+ await profile(...items);
+ assert.equal(notices.length, 2);
+ assert.equal(h.requests.filter(row => row.command === 'test').length, 0);
+ const start = h.requests.length;
+ await profile(items[0]);
+ const rows = h.requests.slice(start);
+ assert.equal(rows.filter(row => row.command === 'test').length, 1);
+ assert.equal(rows.find(row => row.command === 'test').body.profileSelectedTest, true);
+ assert.deepEqual(rows.find(row => row.command === 'test').body.savedTestIdentities, [identities[0]]);
+ assert.ok(!rows.some(row => row.command === 'source.semantic.prepare'));
+ assert.equal(h.testRuns.at(-1).filter(row => row.name === 'failed').length, 1);
+ assert.match(panels[0].webview.html, /Assertion failed/u);
+ assert.match(panels[0].webview.html, /Self elapsed/u);
+ await h.registered.testing.run({ include: [items[0]] });
+ assert.equal(h.requests.filter(row => row.command === 'test').at(-1).body.profileSelectedTest, undefined);
+ stale = true;
+ const previousRequests = h.requests.length;
+ await profile(items[0]);
+ assert.equal(h.requests.slice(previousRequests).filter(row => row.command === 'test').length, 1);
+ assert.equal(notices.length, 2);
+ assert.equal(panels.length, 1);
+ assert.match(panels[0].webview.html, /Apply Working Changes/u);
+ assert.doesNotMatch(panels[0].webview.html, /Self elapsed/u);
+});
+
+test('older stock CLI cannot fall back to an ordinary test when profiling is requested', async () => {
+ const h = stockTestingHost(largeStockIdentities(1), {}, () => assert.fail('An unsupported profile must not launch a test.'));
+ const panel = { webview: { onDidReceiveMessage: () => ({ dispose() {} }) }, onDidDispose: () => ({ dispose() {} }) };
+ h.vscode.window.createWebviewPanel = () => panel;
+ await h.registered.testing.discover();
+ let item;
+ h.registered.testing.controller.items.get(h.folder.uri.toString()).children.forEach(value => { item = value; });
+ const start = h.requests.length;
+ await h.commands.get('jadeNative.profileSelectedTest')(item);
+ assert.match(panel.webview.html, /Profiling unavailable/u);
+ assert.ok(!h.requests.slice(start).some(row => row.command === 'test' || row.command === 'source.semantic.prepare'));
+});
 function stockTestingHost(identities, flags, execute) {
  return host((command, request, fixture, events) => {
   if (command === 'test' || command === 'cancel') return execute(command, request, fixture, events);

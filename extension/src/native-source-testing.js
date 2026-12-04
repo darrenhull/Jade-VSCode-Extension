@@ -3,13 +3,15 @@ const path=require('node:path');
 const { createSavedClassCache, listSavedJoxTests } = require('./selected-jox-class');
 const {diagnosticLines,diagnosticLocation,workingCompilerErrorLines}=require('./compiler-diagnostic-presentation');
 const { confirmWorkingChanges } = require('./working-changes-review');
-function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnostic = () => {} } = {}) {
+const { registerTestProfileView } = require('./test-profile');
+function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnostic = () => {}, openProfileMethod } = {}) {
   if (!vscode.tests) return {};
   const controller = vscode.tests.createTestController('jadeNative.tests', 'Jade Local Tests');
   const details = new WeakMap(), cold = new WeakMap(), bindings = new WeakMap(), caches = new WeakMap();
   const restorations = new Map();
   const output = vscode.window.createOutputChannel('Jade Tests');
   context.subscriptions.push(controller, output);
+  const profileView = registerTestProfileView(vscode, context, openProfileMethod);
   function folderIdForTest(id) {
     if (typeof id !== 'string') return;
     try {
@@ -133,10 +135,10 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
   };
   const testKey = ({ schema, class: owner, method }) => JSON.stringify([schema, owner, method]);
   let running = false;
-  async function run(request, token) {
+  async function run(request, token, profileSelectedTest = false) {
     if (running) throw Error('A Jade test operation is already running.');
     running = true;
-    const run = controller.createTestRun(request);
+    const run = controller.createTestRun(request, profileSelectedTest ? 'Profile This Test' : undefined);
     token ||= run.token;
     const reported = new Set(), qualifiedOutcomes = new Map(), completed = new Set();
     const report = (project, result) => {
@@ -202,6 +204,7 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
       for (const [project, batches] of projects) {
         if (token?.isCancellationRequested) {
           batches.flat().forEach(item => { run.skipped(item); updateResult(item, 'cancelled'); });
+          if (profileSelectedTest) lastResult = { passed: false, code: 130, cancelled: true };
           continue;
         }
         const projectItems = new Map();
@@ -223,7 +226,8 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
                 ...(items.length === 1 ? { testIdentity: identity } : {}) } };
           }), {
             token,
-            reviewWorkingChanges: proposal => confirmWorkingChanges(vscode, proposal),
+            ...(profileSelectedTest ? { profileSelectedTest: true } : {}),
+            ...(!profileSelectedTest ? { reviewWorkingChanges: proposal => confirmWorkingChanges(vscode, proposal) } : {}),
             output: text => {
               run.appendOutput(text.replace(/\r?\n/g, '\r\n'));
               output.append(text);
@@ -280,6 +284,15 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
   }
   controller.createRunProfile('Run Jade tests locally', vscode.TestRunProfileKind.Run, run, true);
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.refreshTests', refreshTests),
+    vscode.commands.registerCommand('jadeNative.profileSelectedTest', async (...items) => {
+      const item = items.length === 1 && findItem(items[0]?.id), selected = item && details.get(item);
+      if (!selected) return vscode.window.showWarningMessage('Choose one Jade test to profile.');
+      if (running) return vscode.window.showWarningMessage('A Jade test operation is already running.');
+      const { project, entity: { testIdentity } } = selected;
+      const result = await run({ include: [item] }, undefined, true);
+      profileView.show(project, testIdentity, result);
+      return result;
+    }),
     vscode.commands.registerCommand('jadeNative.runAllTestsInContainer', item => {
       const container = item && controller.items.get(item.id);
       if (!container || !bindings.has(container)) return;

@@ -342,6 +342,11 @@
         "icon": "$(open-preview)"
       },
       {
+        "command": "jadeNative.profileSelectedTest",
+        "title": "Profile This Test",
+        "enablement": "!testing.isRunning"
+      },
+      {
         "command": "jadeNative.createSchema",
         "title": "Jade: Create Schema"
       },
@@ -494,6 +499,10 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "jadeNative.profileSelectedTest",
+          "when": "false"
+        },
+        {
           "command": "jadeNative.syncWorkspaceToWorking",
           "when": "jadeNative.workspaceSyncAvailable"
         }
@@ -553,6 +562,11 @@
         }
       ],
       "testing/item/context": [
+        {
+          "command": "jadeNative.profileSelectedTest",
+          "when": "controllerId == jadeNative.tests && testing.testItemHasUri && !testing.isRunning",
+          "group": "jade@1"
+        },
         {
           "command": "jadeNative.openTestWorkspace",
           "when": "controllerId == jadeNative.tests && testing.testItemHasUri",

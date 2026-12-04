@@ -457,7 +457,7 @@ class NativeSourceProvider {
     return result;
   }
 
-  async executeBatch(command, operations, { token, output, onTestOutcomes, reviewWorkingChanges } = {}) {
+  async executeBatch(command, operations, { token, output, onTestOutcomes, reviewWorkingChanges, profileSelectedTest } = {}) {
     if (!['build', 'test', 'workspace.run'].includes(command)) throw Error('Unsupported semantic execution command.');
     if (!Array.isArray(operations) || !operations.length) throw Error('Select native source operations before execution.');
     if (token?.isCancellationRequested) return operations.map(() => ({ result: { passed: false, code: 130, cancelled: true } }));
@@ -467,8 +467,12 @@ class NativeSourceProvider {
     if (hasTestIdentities) testOutput?.('[Jade Tests] Checking the Working test runner.\n');
     const capabilities = hasTestIdentities ? await this.capability() : undefined;
     const stockTests = capabilities?.stockWorkingTests === true;
+    if (profileSelectedTest && (!stockTests || capabilities.stockWorkingTestBatch !== true || capabilities.stockWorkingTestProfile !== true)) {
+      const error = 'Test profiling requires an updated Jade CLI and a supported stock Working database.';
+      return operations.map(() => ({ result: { passed: false, code: 2, report: { error, testProfile: { status: 'unsupported' } } } }));
+    }
     if (stockTests && capabilities.stockWorkingTestBatch === true)
-      return this.executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes, reviewWorkingChanges });
+      return this.executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes, reviewWorkingChanges, profileSelectedTest });
     let snapshot;
     if (!stockTests) {
       const started = performance.now();
@@ -549,7 +553,7 @@ class NativeSourceProvider {
     return result;
   }
 
-  async executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes, reviewWorkingChanges }) {
+  async executeStockTestBatch(operations, capabilities, { token, output, onTestOutcomes, reviewWorkingChanges, profileSelectedTest }) {
     const identities = operations.flatMap(({ testIdentities, selection }) => testIdentities || selection.savedTestIdentities);
     const singleRun = capabilities.stockWorkingTestBatchVersion === 2;
     const limit = singleRun ? capabilities.stockWorkingTestBatchMaxTests : 4096;
@@ -585,6 +589,8 @@ class NativeSourceProvider {
       const result = { ...terminal, report };
       return operations.map(() => ({ result, qualifiedBatch: true }));
     };
+    if (profileSelectedTest && identities.length !== 1)
+      return finish({ passed: false, code: 2, report: { error: 'Select one Jade test to profile.' } });
     if (singleRun) {
       if (!Number.isSafeInteger(limit) || limit < 1)
         return finish({ passed: false, code: 2, report: { error: 'Jade CLI did not provide a valid stock test batch limit.' } });
@@ -604,13 +610,14 @@ class NativeSourceProvider {
         else {
           const body = { cwd: this.root, config: clone(this.config),
             savedTestIdentities: clone(identities.slice(offset, offset + limit)),
-            ...(singleRun ? { stockWorkingTestBatchVersion: 2 } : {}) };
+            ...(singleRun ? { stockWorkingTestBatchVersion: 2 } : {}),
+            ...(profileSelectedTest ? { profileSelectedTest: true } : {}) };
           // Allow space for the service to add its authenticated broker envelope.
           if (singleRun && Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, command: 'test', ...body })) >
               16 * 1024 * 1024 - 1024)
             throw Error('The selected tests exceed the Jade CLI request size limit. Select a smaller test set.');
           reply = await this.requestExecution('test', body, { token, output, events }, connection);
-          if (offset === 0 && confirmed.size === 0 && !reply.report?.results?.length) {
+          if (!profileSelectedTest && offset === 0 && confirmed.size === 0 && !reply.report?.results?.length) {
             reply = await withApprovedWorkingChanges(reply, {
               token, review: reviewWorkingChanges,
               validate: () => { this.validateContext(); this.assertConnection(connection); },

@@ -22,7 +22,11 @@ function registerJoxWorkspace(vscode, context, options) {
   const reporter = diagnostics && new (require('./NativeSourceDiagnostics').NativeSourceDiagnostics)(vscode, diagnostics);
   if (reporter) context.subscriptions.push(diagnostics, reporter);
   const reportDiagnostic = (project, result) => reporter?.report(project, result);
-  const testing = registerNativeSourceTesting(vscode, context, workspace, { reportDiagnostic });
+  const testing = registerNativeSourceTesting(vscode, context, workspace, {
+    reportDiagnostic,
+    openProfileMethod: (project, row) => classWorkspaces.openWorkingClass(project, { schema: row.schema, name: row.class },
+      { member: { kind: 'method', name: row.method } })
+  });
   require('./native-source-debugger').registerNativeSourceDebugger(vscode, context, workspace, options.client, { reportDiagnostic, activeDocument:classWorkspaces.activeDocument });
   const output = vscode.window.createOutputChannel('Jade Source');
   context.subscriptions.push(output, workspace.onDidChangeSource(project => Promise.all([
