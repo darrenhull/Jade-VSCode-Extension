@@ -6,7 +6,7 @@ const { lexSource, signature } = require('./source-lex');
 const { loadSelectedJoxClass, loadSavedSuperclasses, rawSavedMethodOffset } = require('./selected-jox-class');
 
 function declaration(text, member) {
-  const openingTag = /<JadeMethod(?=\s|>)(?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/y;
+  const openingTag = /<(?:JadeMethod|JadeInterfaceMethod)(?=\s|>)(?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/y;
   openingTag.lastIndex = member.start;
   const header = openingTag.exec(text);
   if (!header) return;
@@ -78,12 +78,13 @@ async function savedJoxMethodDefinition(project, document, offset, isCurrent) {
   if (!isCurrent()) return;
   if (path.relative(snapshot.file, await fs.realpath(editorFile)) !== '' || snapshot.text !== document.getText())
     throw Error('The open editor does not match the saved JOX declaration.');
-  if (!plainClass(snapshot)) return;
+  if (!plainClass(snapshot) && snapshot.tag !== 'JadeInterface') return;
   const current = snapshot.members.find(member => member.start <= offset && offset < member.end);
   if (!current || current.kind !== 'method') return;
   const own = declaration(snapshot.text, current);
   if (!own) return;
   if (offset >= own.start && offset < own.end) return { ...own, origin: snapshot };
+  if (!plainClass(snapshot)) return;
   const called = directCall(snapshot.text, current, offset);
   if (!called) return;
   const matchesFor = origin => origin.members.filter(member => sameName(member.name, called));

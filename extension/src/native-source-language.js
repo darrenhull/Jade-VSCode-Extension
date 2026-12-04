@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { savedJoxMethodDefinition } = require('./saved-jox-method-definition');
+const { findSavedJoxImplementations } = require('./saved-jox-implementations');
 
 function savedPosition(text, offset) {
   const lines = text.slice(0, offset).split(/\r\n|\r|\n/);
@@ -32,7 +33,7 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
       if (!current() || document.isDirty) return;
       if (exact) {
         const local = path.relative(document.uri.fsPath, exact.origin.file) === '';
-        if (local) return { location: new vscode.Location(document.uri,
+        if (local) return { exact, location: new vscode.Location(document.uri,
           new vscode.Range(document.positionAt(exact.start), document.positionAt(exact.end))) };
         const uri = vscode.Uri.file(exact.origin.file);
         const opened = openedFile(uri);
@@ -40,7 +41,7 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
           notice('The declaring JOX editor has unsaved or stale text. Its saved method position could not be confirmed.');
           return;
         }
-        return { location: new vscode.Location(uri, new vscode.Range(
+        return { exact, location: new vscode.Location(uri, new vscode.Range(
           savedPosition(exact.origin.text, exact.start), savedPosition(exact.origin.text, exact.end))), targetText: exact.origin.text };
       }
       notice('Jade could not confirm a declaration here in the saved class or its saved ancestors.');
@@ -54,9 +55,61 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
     notice('Jade ' + title + ' needs native method resolution, which this CLI does not supply for JOX.');
   }
 
+  async function savedImplementations(document, position, token, project, isCurrent) {
+    const version = document.version;
+    const current = () => !token?.isCancellationRequested && !document.isClosed && !document.isDirty &&
+      document.version === version && (!isCurrent || isCurrent());
+    if (!current()) {
+      if (document.isDirty) notice('Jade Go to Implementation uses saved JOX. Save your unsaved edits to verify this location.');
+      return [];
+    }
+    try {
+      const owner = project || workspace.projectForUri(document.uri);
+      const definition = await savedDefinition(document, position, token, owner, isCurrent);
+      if (!definition || !current()) return [];
+      const result = await findSavedJoxImplementations(owner, definition.exact, { token, isCurrent: current });
+      if (result.cancelled || !current()) return [];
+      const locations = [];
+      for (const item of result.locations) {
+        const uri = vscode.Uri.file(item.origin.file), selection = range(item.range);
+        const opened = openedFile(uri);
+        if (opened && (opened.isDirty || opened.getText(selection) !== item.method)) continue;
+        locations.push({ item, location: new vscode.Location(uri, selection) });
+      }
+      if (result.incomplete || locations.length !== result.locations.length)
+        notice(result.reason || 'Some saved implementations could not be verified because an editor changed.');
+      return locations;
+    } catch (error) {
+      if (current()) notice('Jade could not verify saved implementations. ' + error.message);
+      return [];
+    }
+  }
+
   async function navigateSavedMethod(action, { document, position, project, isCurrent }) {
     if (isCurrent && !isCurrent()) return;
-    if (action === 'references' || action === 'implementation') return unavailable(action);
+    if (action === 'references') return unavailable(action);
+    if (action === 'implementation') {
+      const version = document.version;
+      const current = () => !document.isClosed && !document.isDirty && document.version === version && (!isCurrent || isCurrent());
+      const results = await savedImplementations(document, position, undefined, project, isCurrent);
+      if (!results.length || !current()) return;
+      const choice = results.length === 1 ? results[0] : await vscode.window.showQuickPick(results.map(result => ({
+        ...result, label: result.item.method, description: result.item.origin.schema + '::' + result.item.origin.name
+      })), { placeHolder: 'Select a verified saved implementation' });
+      if (!choice || !current()) return;
+      const { uri, range: selection } = choice.location;
+      const target = openedFile(uri) || await vscode.workspace.openTextDocument(uri);
+      if (!current()) return;
+      if (target.isDirty || target.getText(selection) !== choice.item.method) {
+        notice('The implementation editor changed before Jade could open its saved declaration.');
+        return;
+      }
+      const visible = vscode.window.visibleTextEditors?.find(editor => editor.document === target);
+      await vscode.window.showTextDocument(target, {
+        selection, viewColumn: visible?.viewColumn ?? vscode.ViewColumn.Beside
+      });
+      return;
+    }
     if (action !== 'definition') return;
     const version = document.version;
     const current = () => !document.isClosed && !document.isDirty && document.version === version && (!isCurrent || isCurrent());
@@ -125,6 +178,13 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
       }
     })
   );
+  if (vscode.languages.registerImplementationProvider) {
+    context.subscriptions.push(vscode.languages.registerImplementationProvider(savedSelector, {
+      async provideImplementation(document, position, token) {
+        return (await savedImplementations(document, position, token)).map(result => result.location);
+      }
+    }));
+  }
   return { binding, navigateSavedMethod };
 }
 module.exports = { registerNativeSourceLanguage };
