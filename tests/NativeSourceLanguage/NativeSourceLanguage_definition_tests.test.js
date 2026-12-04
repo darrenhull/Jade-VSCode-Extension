@@ -157,3 +157,50 @@ test('inherited definition follows the saved schema and class chain in the norma
   const override = await raw.provideDefinition(document, text.indexOf('self.inherited()') + 'self.'.length);
   assert.equal(override.uri.fsPath, base, 'Definition stops at the nearest declaration');
 });
+
+test('a typed parameter or simple local resolves to the visible interface declaration', async t => {
+  const text = source.replace('start();', 'start(task: IJob input; count: Integer);')
+    .replace('begin', 'vars\n  assigned, alternate: IJob;\nbegin')
+    .replace('  self.act();', '  task.execute();\n  alternate.execute();\n  other.task.execute();');
+  const { raw, document, navigation, project, opened } = await fixture(t, text);
+  const directory = path.join(project.provider.root, 'schemas');
+  async function save(relative, content) {
+    const file = path.join(directory, relative);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content);
+    return file;
+  }
+  await save('ExactSchema.jox', '<Schema name="ExactSchema"><superschema name="Contracts"/></Schema>');
+  const intf = '<JadeInterface name="IJob">\r\n  <JadeInterfaceMethod name="execute"/>\r\n</JadeInterface>';
+  const expected = await save('Contracts/types/IJob.jox', intf);
+  await save('Unrelated/types/IJob.jox', intf);
+  await save('ExactSchema/types/Concrete.jox', '<Class name="Concrete"><JadeMethod name="execute"/></Class>');
+  for (const call of ['task.execute()', 'alternate.execute()']) {
+    const position = text.indexOf(call) + call.indexOf('execute');
+    const target = await raw.provideDefinition(document, position);
+    assert.equal(target.uri.fsPath, expected);
+    assert.deepEqual({ ...target.range }, { start: { line: 1, character: 29 }, end: { line: 1, character: 36 } });
+    await navigation.navigateSavedMethod('definition', { document, position, project, isCurrent: () => true });
+    assert.equal(opened.at(-1).document.uri.fsPath, expected);
+  }
+  assert.equal(await raw.provideDefinition(document, text.indexOf('other.task.execute()') + 'other.task.'.length), undefined);
+  const local = await save('ExactSchema/types/IJob.jox', '<Class name="IJob"><JadeMethod name="execute"/></Class>');
+  assert.equal(await raw.provideDefinition(document, text.indexOf('task.execute()') + 'task.'.length), undefined);
+  await fs.writeFile(local, intf);
+  assert.equal((await raw.provideDefinition(document, text.indexOf('task.execute()') + 'task.'.length)).uri.fsPath, local);
+});
+
+test('interface inference refuses conflicting receiver declarations and unqualified package syntax', async t => {
+  for (const [declaration, locals] of [
+    ['task: IJob', 'vars\n  task: IJob;\n'],
+    ['task: Billing::IJob', ''],
+    ['task: IJob[2]', '']
+  ]) {
+    const text = source.replace('start();', 'start(' + declaration + ');')
+      .replace('begin', locals + 'begin').replace('  self.act();', '  task.execute();');
+    const { raw, document, file } = await fixture(t, text);
+    await fs.writeFile(path.join(path.dirname(file), 'IJob.jox'),
+      '<JadeInterface name="IJob"><JadeInterfaceMethod name="execute"/></JadeInterface>');
+    assert.equal(await raw.provideDefinition(document, text.indexOf('task.execute()') + 'task.'.length), undefined);
+  }
+});

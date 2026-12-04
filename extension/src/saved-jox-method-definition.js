@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { loadSelectedJoxClass, rawSavedMethodOffset } = require('./selected-jox-class');
 const { canReadDirectCalls, directCalls, plainClass, resolveSavedDirectCall, savedMethodDeclaration } = require('./saved-jox-direct-calls');
+const { savedJoxInterfaceDefinition } = require('./saved-jox-interface-definition');
 
 function decodedOffset(text, member, offset) {
   // The XML offset mapper is monotonic, including supplementary characters.
@@ -19,13 +20,11 @@ function decodedOffset(text, member, offset) {
   if (offset >= rawSavedMethodOffset(text, member, first) && offset < rawSavedMethodOffset(text, member, first + 1)) return first;
 }
 
-function directCall(text, member, offset) {
+function methodPosition(text, member, offset) {
   if (!canReadDirectCalls(member) || offset < member.sourceStart || offset >= member.sourceEnd) return;
   const start = member.sourceStart + (member.sourceStyle === 'cdata' ? '<![CDATA['.length : 0);
   const raw = text.slice(start, member.sourceEnd - (member.sourceStyle === 'cdata' ? ']]>'.length : 0));
-  const position = raw === member.text ? offset - start : decodedOffset(text, member, offset);
-  if (position === undefined) return;
-  for (const call of directCalls(member, (_name, start, end) => start <= position && position < end)) return call.name;
+  return raw === member.text ? offset - start : decodedOffset(text, member, offset);
 }
 
 async function savedJoxMethodDefinition(project, document, offset, isCurrent) {
@@ -44,8 +43,12 @@ async function savedJoxMethodDefinition(project, document, offset, isCurrent) {
   if (!own) return;
   if (offset >= own.start && offset < own.end) return { ...own, origin: snapshot };
   if (!plainClass(snapshot)) return;
-  const called = directCall(snapshot.text, current, offset);
-  if (called) return resolveSavedDirectCall(snapshot, called, isCurrent);
+  const position = methodPosition(snapshot.text, current, offset);
+  if (position === undefined) return;
+  for (const call of directCalls(current, (_name, start, end) => start <= position && position < end)) {
+    return resolveSavedDirectCall(snapshot, call.name, isCurrent);
+  }
+  return savedJoxInterfaceDefinition(snapshot, current, position, isCurrent);
 }
 
 module.exports = { savedJoxMethodDefinition };
