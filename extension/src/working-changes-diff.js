@@ -49,8 +49,8 @@ async function readDiff(folder, checkoutRoot, commit, relativePath, gitPath) {
   if (!path.isAbsolute(checkoutRoot || '') || !path.isAbsolute(gitPath || '') ||
       !exactCommit(commit) || !displayPath(relativePath) || !/\.jox$/iu.test(relativePath))
     throw Error('No verified Git baseline is available for this path.');
-  const root = await fs.realpath(folder.uri.fsPath);
-  if (!samePath(root, path.resolve(checkoutRoot))) throw Error('Open the checkout root to compare this path.');
+  const [root, reviewedRoot] = await Promise.all([fs.realpath(folder.uri.fsPath), fs.realpath(checkoutRoot)]);
+  if (!samePath(root, reviewedRoot)) throw Error('Open the checkout root to compare this path.');
   const run = async args => (await git(gitPath, ['--no-replace-objects', '-C', root, ...args], {
     encoding: 'buffer', maxBuffer: maxBytes, timeout: 10000, windowsHide: true
   })).stdout;

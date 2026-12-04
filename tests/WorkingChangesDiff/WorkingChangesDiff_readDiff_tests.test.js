@@ -11,10 +11,11 @@ const { registerWorkingChangesView } = require('../../extension/src/working-chan
 
 test('Working diff reads the exact reviewed Git blob and saved disk bytes', async t => {
   const temp = fs.realpathSync(os.tmpdir());
-  const root = fs.mkdtempSync(path.join(temp, '0.23.21-working-changes-diff-'));
+  const fixture = fs.mkdtempSync(path.join(temp, '0.23.21-working-changes-diff-'));
+  const root = path.join(fixture, 'checkout');
   t.after(() => {
-    assert.equal(path.dirname(fs.realpathSync(root)), temp);
-    fs.rmSync(root, { recursive: true, force: true });
+    assert.equal(path.dirname(fs.realpathSync(fixture)), temp);
+    fs.rmSync(fixture, { recursive: true, force: true });
   });
   const gitPath = process.platform === 'win32'
     ? execFileSync('where.exe', ['git.exe'], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/u)[0]
@@ -33,9 +34,14 @@ test('Working diff reads the exact reviewed Git blob and saved disk bytes', asyn
   const folder = { uri: { fsPath: root, toString: () => root } };
   const expected = ['<Class name="Fish"/>\n', saved];
   assert.deepEqual(await readDiff(folder, root, deployed, relativePath, gitPath), expected);
+  const checkoutAlias = path.join(fixture, 'checkout-alias');
+  fs.symlinkSync(root, checkoutAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await readDiff(folder, checkoutAlias, deployed, relativePath, gitPath), expected);
   await assert.rejects(readDiff(folder, root, 'HEAD', relativePath, gitPath), /verified Git baseline/u);
   await assert.rejects(readDiff(folder, root, deployed, 'schemas/../private.jox', gitPath), /verified Git baseline/u);
   await assert.rejects(readDiff(folder, path.dirname(root), deployed, relativePath, gitPath), /open the checkout root/iu);
+  const nested = path.dirname(file);
+  await assert.rejects(readDiff({ uri: { fsPath: nested } }, nested, deployed, relativePath, gitPath), /selected project Git root changed/iu);
 
   const commands = new Map();
   let contents, data, gitActivations = 0, sides;
