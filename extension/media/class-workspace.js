@@ -11,6 +11,53 @@
     return [...groups].sort((a,b) => ORDER.indexOf(a.label) - ORDER.indexOf(b.label)).map(group => { const items = (group.items || []).slice(0,remaining); remaining -= items.length; return {...group,items}; }).filter(group => group.items.length);
   }
   function ownsSearchShortcut(target) { return !target?.isContentEditable && !["INPUT","TEXTAREA","SELECT"].includes(target?.tagName) && !target?.closest?.(".cm-editor,[contenteditable='true']"); }
+  function ownsInlineCopilotShortcut(event, editorElement) {
+    if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || event.repeat || event.isComposing || event.key?.toLowerCase() !== "i") return false;
+    const content = event.target?.closest?.('.cm-content[contenteditable="true"]');
+    return !!content && editorElement.contains(content);
+  }
+  function copilotLineDiff(before, after) {
+    const oldLines = before.replace(/\r\n?/g, "\n").split("\n");
+    const newLines = after.replace(/\r\n?/g, "\n").split("\n");
+    let start = 0, oldEnd = oldLines.length, newEnd = newLines.length;
+    while (start < Math.min(oldEnd, newEnd) && oldLines[start] === newLines[start]) start++;
+    while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
+    }
+    const old = oldLines.slice(start, oldEnd), next = newLines.slice(start, newEnd);
+    const blocks = [], expanded = old.length * next.length > 250000 || old.length + next.length > 3000;
+    if (expanded) {
+      if (old.length) blocks.push({ kind: "removed", line: start + 1, lines: old });
+      if (next.length) blocks.push({ kind: "added", line: start + 1, lines: next });
+      return { expanded, blocks };
+    }
+    const width = next.length + 1;
+    const lcs = new Uint16Array((old.length + 1) * width);
+    for (let i = old.length - 1; i >= 0; i--) {
+      for (let j = next.length - 1; j >= 0; j--) {
+        const index = i * width + j;
+        lcs[index] = old[i] === next[j] ? 1 + lcs[index + width + 1] : Math.max(lcs[index + 1], lcs[index + width]);
+      }
+    }
+    let i = 0, j = 0;
+    function add(kind, offset, lineText) {
+      const block = blocks.at(-1), line = start + offset + 1;
+      if (block?.kind === kind && block.line + block.lines.length === line) block.lines.push(lineText);
+      else blocks.push({ kind, line, lines: [lineText] });
+    }
+    while (i < old.length || j < next.length) {
+      if (i < old.length && j < next.length && old[i] === next[j]) { i++; j++; }
+      else if (i < old.length && (j === next.length || lcs[(i + 1) * width + j] >= lcs[i * width + j + 1])) {
+        add("removed", i, old[i]);
+        i++;
+      } else {
+        add("added", j, next[j]);
+        j++;
+      }
+    }
+    return { expanded, blocks };
+  }
   function displayValue(value) { return value === undefined || value === null || value === "" ? "Not available" : Array.isArray(value) ? value.join(", ") : String(value); }
   function sourcePath(value) { const text=String(value || "");if(!text.startsWith("file:"))return text;try{return decodeURIComponent(new URL(text).pathname).replace(/^\/(?=[A-Za-z]:)/,"");}catch{return text;} }
   function sourceLabel(identity = {}) {if(identity.sourceLabel)return identity.sourceLabel;const file=sourcePath(identity.file).replace(/\\/g,"/"),project=sourcePath(identity.projectRoot || identity.projectId).replace(/\\/g,"/").replace(/\/+$/,"");if(project&&file.toLowerCase().startsWith(project.toLowerCase()+"/"))return file.slice(project.length+1);return file.split(/[\\/]/).at(-1) || "Source unavailable";}
@@ -39,40 +86,119 @@
     function updateSaveView(){const dirty=!!snapshot?.document?.dirty,pending=pendingDraft||editor?.hasPending?.(),waiting=saveMode==="saving"||saveMode==="flushing",file=snapshot?sourceLabel({...snapshot.identity,file:snapshot.document?.uri || snapshot.identity?.file}):"current file",button=byId("save-document");button.disabled=waiting||unappliedDraft||!snapshot||!dirty&&!pending;button.textContent=waiting?"Saving…":"Save file";button.title="Save the entire "+file+" (Ctrl+S)";const state=waiting?saveMode==="flushing"?"Finishing pending edits…":"Saving…":saveMode==="error"?"Save failed; edits retained":pending?"Pending edits":dirty?"Unsaved changes":saveMode==="saved"?"Saved":"All changes saved";text("save-feedback","Entire file · "+file+" · "+state);}
     function showUnappliedDraft(){unappliedDraft=true;const label=activeMemberKind==="property"?"property":activeMemberKind==="reference"?"reference":"method";text("editor-status","Unapplied "+label+" draft · This draft has not replaced the backing source document. Review the recovery actions before changing the source.");updateSaveView();}
     function showSourceStatus(native){if(unappliedDraft){showUnappliedDraft();return;}if(native?.reason){text("editor-status",native.reason);return;}const file=native?.uri || snapshot?.document?.uri || snapshot?.identity?.file;text("editor-status",(native?.readOnly?"Source preview · ":"Editing the backing source document · ")+sourceLabel({...snapshot?.identity,file}));byId("editor-status").title=sourcePath(file);}
+    byId("copilot-edit").title="Ctrl+I in the method editor";
     const copilotPanel=node("section",undefined,"recovery-card");
     copilotPanel.classList.add("inline-copilot");copilotPanel.hidden=true;copilotPanel.setAttribute("aria-label","Inline Copilot");
     const copilotPrompt=node("textarea");copilotPrompt.id="copilot-prompt";copilotPrompt.maxLength=4000;
     copilotPrompt.setAttribute("aria-label","Describe the change to this member");copilotPrompt.placeholder="Describe the change to this member";
     const copilotStatus=node("p");copilotStatus.setAttribute("role","status");
-    const copilotPreview=node("pre");copilotPreview.hidden=true;copilotPreview.tabIndex=0;copilotPreview.setAttribute("aria-label","Proposed member source");
-    const copilotSubmit=node("button","Send to Copilot"),copilotApply=node("button","Apply suggestion"),copilotCancel=node("button","Close");
+    const copilotPreview=node("div",undefined,"copilot-review");copilotPreview.hidden=true;copilotPreview.tabIndex=0;copilotPreview.setAttribute("role","region");copilotPreview.setAttribute("aria-label","Proposed method changes");
+    const copilotSubmit=node("button","Send to Copilot"),copilotApply=node("button","Apply suggestion","primary"),copilotCancel=node("button","Close");
     const copilotActions=node("div",undefined,"recovery-actions");
     copilotActions.append(copilotSubmit,copilotApply,copilotCancel);
     copilotPanel.append(copilotPrompt,copilotStatus,copilotPreview,copilotActions);byId("editor-region").insertBefore(copilotPanel,byId("method-editor"));
-    let copilotVersion;
+    let copilotSequence=0, copilotRequestId, copilotApplying=false, copilotFlushing=false;
+    let copilotEligible=false, copilotSource;
     function resetCopilot() {
-      copilotPanel.hidden=true;copilotVersion=undefined;copilotPrompt.value="";
-      copilotStatus.textContent="";copilotPreview.textContent="";copilotPreview.hidden=true;
-      copilotApply.hidden=true;copilotApply.disabled=false;copilotSubmit.disabled=false;
+      copilotPanel.hidden=true;
+      copilotRequestId=undefined;
+      copilotApplying=false;
+      copilotFlushing=false;
+      copilotPrompt.value="";
+      copilotStatus.textContent="";
+      copilotPreview.replaceChildren();
+      copilotPreview.hidden=true;
+      copilotApply.hidden=true;
+      copilotApply.disabled=false;
+      copilotCancel.disabled=false;
+      copilotCancel.textContent="Close";
+      copilotSubmit.disabled=false;
+    }
+    function closeCopilot() {
+      if (!copilotPanel.hidden) send({command:"copilotCancel"});
+      resetCopilot();
+    }
+    function openCopilot() {
+      if (!copilotEligible) return;
+      if (unappliedDraft) {
+        notice("Resolve the unapplied member draft before editing with Copilot.");
+        return;
+      }
+      copilotPanel.hidden=false;
+      copilotPrompt.focus();
+    }
+    function showCopilotResult(value) {
+      if (copilotPanel.hidden || value.requestId !== copilotRequestId) return;
+      copilotApplying=false;
+      copilotSubmit.disabled=false;
+      copilotApply.disabled=false;
+      copilotCancel.disabled=false;
+      const diff = value.error ? undefined : copilotLineDiff(value.before, value.text);
+      const hasChanges = !!diff?.blocks.length;
+      copilotStatus.textContent=value.error || (diff.expanded ? "Review the full affected block." :
+        hasChanges ? "Review the changed lines before applying." : "Copilot proposed no changes.");
+      copilotPreview.replaceChildren();
+      for (const block of diff?.blocks || []) {
+        const range = block.lines.length === 1 ? "line "+block.line : "lines "+block.line+"–"+(block.line + block.lines.length - 1);
+        const label = (block.kind === "added" ? "Added · " : "Removed · ") + range;
+        const section=node("div",undefined,"copilot-review-"+block.kind);
+        section.append(node("div",label,"copilot-review-range"),node("pre",block.lines.join("\n")));
+        copilotPreview.append(section);
+      }
+      copilotPreview.hidden=!hasChanges;
+      copilotApply.hidden=!hasChanges;
+      copilotCancel.textContent=hasChanges ? "Discard" : "Close";
     }
     resetCopilot();
     copilotSubmit.addEventListener("click",async()=>{
       const prompt=copilotPrompt.value.trim();
-      if(!prompt||copilotSubmit.disabled)return;
-      copilotSubmit.disabled=true;copilotApply.hidden=true;copilotPreview.hidden=true;
+      if(!prompt||copilotSubmit.disabled||unappliedDraft)return;
+      const requestId=++copilotSequence;
+      copilotRequestId=requestId;
+      copilotFlushing=true;
+      copilotSubmit.disabled=true;
+      copilotApply.hidden=true;
+      copilotPreview.hidden=true;
       copilotStatus.textContent="Waiting for Copilot…";
-      try {await editor?.flush?.();if(!copilotPanel.hidden)send({command:"copilotPrompt",prompt});}
-      catch(error){copilotStatus.textContent=error.message;copilotSubmit.disabled=false;}
+      try {
+        await editor?.flush?.();
+        if(copilotRequestId===requestId) send({command:"copilotPrompt",prompt,requestId});
+      } catch(error) {
+        if(copilotRequestId===requestId) showCopilotResult({requestId,error:error.message});
+      } finally {
+        if (copilotRequestId===requestId) copilotFlushing=false;
+      }
     });
-    copilotApply.addEventListener("click",()=>{copilotApply.disabled=true;send({command:"copilotApply"});});
-    copilotCancel.addEventListener("click",()=>{send({command:"copilotCancel"});resetCopilot();byId("copilot-edit").focus();});
+    copilotApply.addEventListener("click",()=>{
+      if (!copilotRequestId || copilotApply.hidden || copilotApplying) return;
+      if (unappliedDraft || editor?.hasPending?.()) {
+        closeCopilot();
+        notice("The source changed. Submit a new Copilot request.");
+        return;
+      }
+      copilotApplying=true;
+      copilotApply.disabled=true;
+      copilotSubmit.disabled=true;
+      copilotCancel.disabled=true;
+      send({command:"copilotApply",requestId:copilotRequestId});
+    });
+    copilotCancel.addEventListener("click",()=>{closeCopilot();editor?.focus?.();});
+    document.addEventListener("keydown",event=>{
+      if (!copilotEligible || !ownsInlineCopilotShortcut(event,byId("method-editor"))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openCopilot();
+    },true);
     function editorSnapshot(value) {
       const native=value?.editorMode==="native";
       const readOnly=native || value?.available!==true || value?.readOnly===true;
+      const identity=JSON.stringify([value?.uri,value?.owner,value?.member,value?.kind]);
+      copilotEligible=!readOnly && value?.canEditWithCopilot===true;
       byId("native-editor-guide").hidden=!native || value?.readOnly===true || value?.available!==true;
-      byId("copilot-edit").hidden=value?.canEditWithCopilot !== true;
-      if(!copilotPanel.hidden&&copilotVersion!==value?.version){send({command:"copilotCancel"});resetCopilot();}
-      copilotVersion=value?.version;
+      byId("copilot-edit").hidden=!copilotEligible;
+      if (!copilotEligible || copilotSource?.identity!==identity ||
+          (!copilotApplying && !copilotFlushing && copilotSource?.version!==value?.version)) closeCopilot();
+      copilotSource={identity,version:value?.version};
       byId("method-editor").hidden=readOnly;
       byId("embedded-save-hint").hidden=readOnly;
       const preview = byId("method-source-preview"), source = value?.text || "";
@@ -83,7 +209,7 @@
       return native?{...value,readOnly:true}:value;
     }
     function closePicker() { pickerOpen=false;byId("member-rail").classList.remove("picker-open");byId("member-picker").setAttribute("aria-expanded","false"); }
-    async function select(id) {try{await editor?.flush?.();send({command:"select",id});closePicker();}catch(error){notice(error.message || "Finish or resolve the current edit before changing members.");}}
+    async function select(id) {try{await editor?.flush?.();if(id!==selectedId)closeCopilot();send({command:"select",id});closePicker();}catch(error){notice(error.message || "Finish or resolve the current edit before changing members.");}}
     function renderOverview() {
       const content=byId("overview-content");content.replaceChildren();
       const lead=node("p",snapshot.overview?.description || "Explore this class, inspect its members, or open its original source. Local saving, building and publishing are separate actions.","overview-lead");content.append(lead);
@@ -136,7 +262,7 @@
       byId("clear-search").hidden=snapshot.emptyClearFilters===false;
     }
     function render(value,focus) {
-      if(selectedId!==(value.state?.selectedId || "")){saveMode="";resetCopilot();byId("copilot-edit").hidden=true;byId("method-editor").hidden=true;byId("method-source-preview").hidden=true;}
+      if(selectedId!==(value.state?.selectedId || "")){saveMode="";copilotEligible=false;closeCopilot();byId("copilot-edit").hidden=true;byId("method-editor").hidden=true;byId("method-source-preview").hidden=true;}
       snapshot=value;selectedId=value.state?.selectedId || "";
       byId("workspace").dataset.viewId=value.viewId || "";
       const identity=value.identity||{};text("class-name",identity.qualifiedName || [identity.schema,identity.name || identity.owner].filter(Boolean).join("::") || "Class workspace");
@@ -152,7 +278,7 @@
     byId("search").maxLength=256;
     byId("search").addEventListener("input",()=>{const query=byId("search").value.slice(0,256);pendingQuery=query;clearTimeout(searchTimer);searchTimer=setTimeout(()=>send({command:"search",query}),120);});
     byId("kind").addEventListener("change",filters);byId("inherited").addEventListener("change",filters);
-    byId("overview").addEventListener("click",()=>select(""));byId("back").addEventListener("click",()=>send({command:"backToClasses"}));byId("original").addEventListener("click",()=>send({command:"openOriginal"}));byId("native-editor-focus").addEventListener("click",()=>send({command:"openOriginal"}));byId("copilot-edit").addEventListener("click",()=>{copilotPanel.hidden=false;copilotPrompt.focus();});byId("instances").addEventListener("click",()=>send({command:"instances"}));
+    byId("overview").addEventListener("click",()=>select(""));byId("back").addEventListener("click",()=>send({command:"backToClasses"}));byId("original").addEventListener("click",()=>send({command:"openOriginal"}));byId("native-editor-focus").addEventListener("click",()=>send({command:"openOriginal"}));byId("copilot-edit").addEventListener("click",openCopilot);byId("instances").addEventListener("click",()=>send({command:"instances"}));
     byId("save-document").addEventListener("click",async()=>{if(saveMode==="saving"||saveMode==="flushing")return;saveMode="flushing";updateSaveView();const uri=snapshot?.document?.uri;try{await editor?.flush?.();send({command:"editorSave",uri});}catch(error){saveMode="error";notice(error.message || "The current file was not saved. Your edits remain available.");updateSaveView();}});
     byId("previous").addEventListener("click",()=>send({command:"page",offset:Math.max(0,(snapshot?.state?.offset || 0)-100)}));byId("next").addEventListener("click",()=>send({command:"page",offset:(snapshot?.state?.offset || 0)+100}));
     byId("retry").addEventListener("click",()=>send({command:"retry"}));byId("clear-search").addEventListener("click",()=>{byId("search").value="";byId("kind").value="all";send({command:"search",query:""});filters();});
@@ -164,9 +290,9 @@
     const resizer=byId("rail-resizer");resizer.addEventListener("keydown",event=>{if(!["ArrowLeft","ArrowRight"].includes(event.key))return;event.preventDefault();const width=Math.max(240,Math.min(320,(snapshot?.state?.railWidth || 280)+(event.key==="ArrowLeft"?-10:10)));if(snapshot)snapshot.state.railWidth=width;byId("workspace").style.setProperty("--rail-width",width+"px");resizer.setAttribute("aria-valuenow",String(width));layout();});
     resizer.addEventListener("pointerdown",event=>{const left=byId("member-rail").getBoundingClientRect().left;resizer.setPointerCapture(event.pointerId);const move=event=>{const width=Math.max(240,Math.min(320,event.clientX-left));byId("workspace").style.setProperty("--rail-width",width+"px");resizer.setAttribute("aria-valuenow",String(width));};const up=()=>{resizer.removeEventListener("pointermove",move);resizer.removeEventListener("pointerup",up);layout();};resizer.addEventListener("pointermove",move);resizer.addEventListener("pointerup",up);});
     if(window.jadeMethodEditor)editor=window.jadeMethodEditor.mount(byId("method-editor"),{postMessage:send});
-    window.addEventListener("message",event=>{const value=event.data;if(!value||typeof value.command!=="string")return;if(value.revision!==undefined&&value.revision<revision)return;if(value.revision!==undefined)revision=value.revision;switch(value.command){case"loading":byId("workspace").setAttribute("aria-busy","true");break;case"workspace":render(value.snapshot,value.focusDetail);break;case"editorSnapshot":value.snapshot=editorSnapshot(value.snapshot);if(value.reset){unappliedDraft=false;pendingDraft=false;editor?.acceptRecovered?.(value.snapshot);notice("");}else editor?.update(value.snapshot);showSourceStatus(value.snapshot);if(snapshot){if(typeof value.snapshot?.dirty==="boolean")snapshot.document={...snapshot.document,dirty:value.snapshot.dirty};pendingDraft=editor?.hasPending?.() || false;text("source-status",snapshot.document?.dirty?"● Unsaved source":"Workspace source");updateSaveView();}break;case"copilotResult":if(!copilotPanel.hidden){copilotSubmit.disabled=false;copilotApply.disabled=false;copilotStatus.textContent=value.error || "Review the proposed member source before applying.";copilotPreview.textContent=value.text || "";copilotPreview.hidden=!!value.error;copilotApply.hidden=!!value.error;}break;case"copilotApplied":resetCopilot();editor?.focus?.();break;case"saveState":if(value.status==="error")saveErrorMessage=value.message;if(value.status==="saved"&&saveErrorMessage){if(byId("notice").textContent===saveErrorMessage)notice("");saveErrorMessage=undefined;}saveMode=value.status;if(snapshot&&typeof value.dirty==="boolean")snapshot.document={...snapshot.document,dirty:value.dirty};if(value.status==="saved")pendingDraft=editor?.hasPending?.() || false;if(value.message)notice(value.message);updateSaveView();break;case"editorDraftRecovery":updateRecovery(value.draft);break;case"editorRejected":showUnappliedDraft();editor?.fail?.(value.message);notice(value.message);break;case"editorCompletions":editor?.complete?.(value.id,value.result);break;case"editorDiagnostics":editor?.diagnostics?.(value.items);break;case"memberDetail":if(value.id===selectedId)text("member-detail",value.preview?.text || value.preview?.reason || "Source details are not available for this member.");break;case"notice":notice(value.message);break;case"error":byId("workspace").setAttribute("aria-busy","false");text("failure-message",value.message);byId("failure").hidden=false;break;case"flushPendingEdits":Promise.resolve(editor?.flush?.()).then(()=>send({command:"pendingEditsReady",requestId:value.requestId,ok:true}),error=>{notice(error.message);send({command:"pendingEditsReady",requestId:value.requestId,ok:false});});break;case"prepareSelection":select(value.id);break;case"refresh":send({command:"retry"});break;}});
+    window.addEventListener("message",event=>{const value=event.data;if(!value||typeof value.command!=="string")return;if(value.revision!==undefined&&value.revision<revision)return;if(value.revision!==undefined)revision=value.revision;switch(value.command){case"loading":byId("workspace").setAttribute("aria-busy","true");break;case"workspace":render(value.snapshot,value.focusDetail);break;case"editorSnapshot":value.snapshot=editorSnapshot(value.snapshot);if(value.reset){unappliedDraft=false;pendingDraft=false;editor?.acceptRecovered?.(value.snapshot);notice("");}else editor?.update(value.snapshot);showSourceStatus(value.snapshot);if(snapshot){if(typeof value.snapshot?.dirty==="boolean")snapshot.document={...snapshot.document,dirty:value.snapshot.dirty};pendingDraft=editor?.hasPending?.() || false;text("source-status",snapshot.document?.dirty?"● Unsaved source":"Workspace source");updateSaveView();}break;case"copilotResult":showCopilotResult(value);break;case"copilotApplied":if(value.requestId===copilotRequestId){resetCopilot();editor?.focus?.();}break;case"saveState":if(value.status==="error")saveErrorMessage=value.message;if(value.status==="saved"&&saveErrorMessage){if(byId("notice").textContent===saveErrorMessage)notice("");saveErrorMessage=undefined;}saveMode=value.status;if(snapshot&&typeof value.dirty==="boolean")snapshot.document={...snapshot.document,dirty:value.dirty};if(value.status==="saved")pendingDraft=editor?.hasPending?.() || false;if(value.message)notice(value.message);updateSaveView();break;case"editorDraftRecovery":updateRecovery(value.draft);break;case"editorRejected":showUnappliedDraft();editor?.fail?.(value.message);notice(value.message);break;case"editorCompletions":editor?.complete?.(value.id,value.result);break;case"editorDiagnostics":editor?.diagnostics?.(value.items);break;case"memberDetail":if(value.id===selectedId)text("member-detail",value.preview?.text || value.preview?.reason || "Source details are not available for this member.");break;case"notice":notice(value.message);break;case"error":byId("workspace").setAttribute("aria-busy","false");text("failure-message",value.message);byId("failure").hidden=false;break;case"flushPendingEdits":Promise.resolve(editor?.flush?.()).then(()=>send({command:"pendingEditsReady",requestId:value.requestId,ok:true}),error=>{notice(error.message);send({command:"pendingEditsReady",requestId:value.requestId,ok:false});});break;case"prepareSelection":select(value.id);break;case"refresh":send({command:"retry"});break;}});
     window.addEventListener("unload",()=>{clearTimeout(searchTimer);clearTimeout(layoutTimer);editor?.dispose();});send({command:"ready"});
     return {render,dispose:()=>editor?.dispose()};
   }
-  return {visibleGroups,ownsSearchShortcut,displayValue,sourcePath,sourceLabel,nextIndex,mount};
+  return {visibleGroups,ownsSearchShortcut,ownsInlineCopilotShortcut,copilotLineDiff,displayValue,sourcePath,sourceLabel,nextIndex,mount};
 });

@@ -1,6 +1,7 @@
 'use strict';
 const { bindWorkingHierarchy } = require('./NativeClassCatalogue');
 const { ClassWorkspaceCopilot } = require('./ClassWorkspaceCopilot');
+const { jadeLanguageGuidance } = require('./jade-language-guidance');
 const { NativeSourceWorkspace } = require('./NativeSourceWorkspace');
 const { registerNativeSourceExplorer } = require('./native-source-explorer');
 const { registerNativeSourceLanguage } = require('./native-source-language');
@@ -9,7 +10,7 @@ const { registerNativeSourceTesting } = require('./native-source-testing');
 function registerJoxWorkspace(vscode, context, options) {
   const workspace = new NativeSourceWorkspace({ vscode, client: options.client, configFor: options.configFor });
   workspace.register(context);
-  const copilot = new ClassWorkspaceCopilot(vscode);
+  const copilot = new ClassWorkspaceCopilot(vscode, { guidance: jadeLanguageGuidance(vscode, context.extensionUri) });
   const classWorkspaces = require('./native-class-workspaces').registerNativeClassWorkspaces(vscode, context, workspace, {
     back: row => row.saved ? vscode.commands.executeCommand('jadeNative.classes.focus') : classCatalogue.show(),
     instances: row => options.instances?.(row),
