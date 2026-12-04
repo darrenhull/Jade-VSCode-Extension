@@ -2,7 +2,7 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createClassWorkspaces } = require('./class-workspace');
-const { parseClass, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
+const { parseClass, rawSavedMethodOffset, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
 const { loadWorkingClassHierarchy, loadWorkingDeclaringIdentity } = require('./working-class-hierarchy');
 const MAX_CACHED_CLASSES = 24, MAX_CACHED_BYTES = 64 * 1024 * 1024;
 const groupNames = { property: 'Properties', reference: 'References', method: 'Methods', typeMethod: 'Type methods', constant: 'Constants', key: 'Collection keys', base: 'Inheritance' };
@@ -395,6 +395,19 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       const live = source && liveMember(source);
       return live?.sourceStyle && ['method', 'typeMethod'].includes(live.kind) && live.text.length <= 262144 ? live : undefined;
     }
+    async function navigateMember(member, request, selectionIsCurrent) {
+      const source = sourceFor(member.id), target = source?.document;
+      const live = editableMember(source);
+      if (!selectionIsCurrent() || !panel.active || !live || target.uri.toString() !== request.uri || target.version !== request.version ||
+          live.owner !== request.owner || live.name !== request.member || live.kind !== request.kind)
+        throw Error('The selected source changed. Select the call again to navigate.');
+      const offset = rawSavedMethodOffset(target.getText(), live, request.offset);
+      if (offset === undefined) throw Error('This position could not be matched to the saved JOX source.');
+      if (!options.navigateSavedMethod) throw Error('Method navigation is unavailable for this source.');
+      const isCurrent = () => selectionIsCurrent() && panel.active && sourceFor(member.id) === source && target.version === request.version;
+      if (isCurrent()) await options.navigateSavedMethod(request.action, { document: target, project: row.project,
+        position: target.positionAt(offset), isCurrent });
+    }
     async function editMember(member, edit, isCurrent) {
       const sourceBinding = sourceFor(member.id), target = sourceBinding?.document;
       const live = editableMember(sourceBinding);
@@ -441,6 +454,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
         text: editable ? editable.text : selected.text.slice(0, 65536),
         lineEnding: target?.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n',
         canEditWithCopilot: !!editable && typeof options.suggestWithCopilot === 'function',
+        canNavigate: !!editable && typeof options.navigateSavedMethod === 'function',
         ...(!editable ? { reason: 'Open Original Source to edit this declaration.' } : {}),
         uri: target?.uri.toString() || vscode.Uri.file(entry.origin.file).toString(), version: target?.version, dirty: target?.isDirty };
     }
@@ -472,6 +486,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       openMember: (member, { isCurrent }) => openMember(member.id, isCurrent),
       canEditMember: member => Boolean(editableMember(sourceFor(member.id))),
       editMember,
+      navigate: navigateMember,
       memberPreview: member => memberPreview(member.id),
       suggestWithCopilot: options.suggestWithCopilot,
       undo: () => { const target = currentDocument(); if (target) return vscode.commands.executeCommand('undo', target.uri); },

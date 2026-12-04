@@ -131,7 +131,7 @@ async function readSavedFile(directory, relativeParts, { cache, observed } = {},
 
 function parseClass(text, file, { schema, name }, directory) {
   const parser = sax.parser(true, { trim: false, normalize: false });
-  const stack = [], members = [], ids = new Set();
+  const stack = [], members = [], ids = new Set(), implementedInterfaces = [];
   let root, superclass;
   parser.ondoctype = () => { throw Error('DOCTYPE is not supported in saved JOX.'); };
   parser.onerror = error => { throw error; };
@@ -150,6 +150,14 @@ function parseClass(text, file, { schema, name }, directory) {
       const member = stack[1];
       if (tag === 'type') member.type = attributes.name;
       if (tag === 'typeMethod') member.typeMethod = true;
+    }
+    if (depth === 2 && stack[1].tag === 'implementedInterfaces' &&
+        (tag === 'JadeInterface' || tag === 'JadeImportedInterface')) {
+      implementedInterfaces.push({ tag, name: attributes.name });
+    }
+    if (depth === 3 && stack[1].kind === 'method' && stack[2].tag === 'interfaceImplements' &&
+        tag === 'JadeInterfaceMethod') {
+      (stack[1].interfaceImplements ??= []).push(attributes.name);
     }
     if (depth > 2 && stack[2]?.tag === 'source') stack[2].complex = true;
     stack.push(entry);
@@ -178,7 +186,8 @@ function parseClass(text, file, { schema, name }, directory) {
     if (ids.has(id)) throw Error('Duplicate saved JOX member ' + entry.name + ' in ' + schema + '::' + name + '.');
     ids.add(id);
     const end = parser.position;
-    members.push({ id, name: entry.name, kind, owner: name, schema,
+    members.push({ id, name: entry.name, kind, owner: name, schema, tag: entry.tag,
+      interfaceImplements: entry.interfaceImplements ?? [],
       unitTestFlags: entry.unitTestFlags, access: entry.access, subAccess: entry.subAccess === 'hidden' ? 'subschemaHidden' : entry.subAccess, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
       start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd, sourceStyle: entry.sourceStyle,
       text: entry.sourceStyle ? entry.text : entry.text || text.slice(entry.start, end) });
@@ -189,7 +198,31 @@ function parseClass(text, file, { schema, name }, directory) {
   } catch (cause) {
     throw Error('Cannot read saved JOX ' + file + '. ' + cause.message, { cause });
   }
-  return { file, directory, schema, name, superclass, members, start: root.start, end: root.bodyStart, text };
+  return { file, directory, schema, name, superclass, tag: root.tag, implementedInterfaces, members,
+    start: root.start, end: root.bodyStart, text };
+}
+
+function rawSavedMethodOffset(rawDocument, member, offset) {
+  const { sourceStyle, sourceStart, sourceEnd, text } = member;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length || !Number.isSafeInteger(sourceStart) ||
+      !Number.isSafeInteger(sourceEnd) || sourceEnd < sourceStart || sourceEnd > rawDocument.length) return;
+  const raw = rawDocument.slice(sourceStart, sourceEnd);
+  if (sourceStyle === 'cdata') return raw.slice(9, -3) === text ? sourceStart + 9 + offset : undefined;
+  if (sourceStyle !== 'escaped') return;
+  let shift = 0;
+  for (const entity of raw.matchAll(/&([^;]+);/gu)) {
+    const rawStart = entity.index, decodedStart = rawStart - shift;
+    if (offset <= decodedStart) break;
+    const name = entity[1].toLowerCase();
+    const length = name.startsWith('#x') ? (Number.parseInt(name.slice(2), 16) > 0xffff ? 2 : 1) :
+      name.startsWith('#') ? (Number.parseInt(name.slice(1), 10) > 0xffff ? 2 : 1) :
+      (sax.ENTITIES[entity[1]] || sax.ENTITIES[name])?.length;
+    if (!length) return;
+    if (offset < decodedStart + length) return sourceStart + rawStart;
+    shift += entity[0].length - length;
+  }
+  const position = sourceStart + offset + shift;
+  return position <= sourceEnd ? position : undefined;
 }
 
 async function readClass(directory, target, reads) {
@@ -324,7 +357,7 @@ function readSuperschema({ file, text }, schema) {
   return parent;
 }
 
-async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
+async function loadSavedSuperclasses(snapshot, workingClasses = [], cache, { stopAt } = {}) {
   const keyOf = ({ schema, name }) => schema + '::' + name;
   const workingIndex = new Map(workingClasses.map((type, index) => [keyOf(type), index]));
   for (const [index, type] of workingClasses.entries()) {
@@ -389,8 +422,11 @@ async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
     if (classes.length >= MAX_ANCESTORS) throw Error('The saved JOX class inheritance depth exceeded its limit.');
     checkLimit(parent.text);
     classes.push(parent);
+    if (stopAt?.(parent)) return { classes, observed };
     current = parent;
   }
 }
 
-module.exports = { parseClass, listSavedJoxSchemas, listSavedJoxTests, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };
+module.exports = { parseClass, rawSavedMethodOffset, listSavedJoxSchemas, listSavedJoxTests, createSavedClassCache,
+  locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses, savedSchemaDirectory, readSavedFile, readClass,
+  readSuperschema, identifier };
