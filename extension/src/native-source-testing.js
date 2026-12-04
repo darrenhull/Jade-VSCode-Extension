@@ -51,12 +51,17 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
     testWorkspace.prune();
   }));
   async function discover({ project: selectedProject, prepare = true, reload = true, token } = {}) {
+    const checkCancellation = () => {
+      if (token?.isCancellationRequested) throw Object.assign(Error('Jade test discovery cancelled.'), { cancelled: true });
+    };
     const roots = [];
     const folders = workspace.folders();
     for (const folder of selectedProject ? folders.filter(folder => folder.uri.toString() === selectedProject.folder.uri.toString()) : folders) {
+      checkCancellation();
       const selected = workspace.project(folder);
-      if (selectedProject && selected !== selectedProject || token?.isCancellationRequested) continue;
+      if (selectedProject && selected !== selectedProject) continue;
       const project = prepare ? await workspace.ensurePrepared(folder, token) : selected;
+      checkCancellation();
       const snapshot = project.provider.snapshot;
       const existing = controller.items.get(folder.uri.toString());
       const bound = bindings.get(existing);
@@ -89,7 +94,10 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
           for (const test of saved) add(test);
           if (!saved.length) root.description = 'No saved tests found';
           continue;
-        } catch (error) { output.appendLine('Could not list saved tests: ' + error.message); }
+        } catch (error) {
+          checkCancellation();
+          output.appendLine('Could not list saved tests: ' + error.message);
+        }
       }
       if (!snapshot || project.semanticPreparation) {
         root.description = 'Run to discover saved tests';
@@ -98,11 +106,14 @@ function registerNativeSourceTesting(vscode, context, workspace, { reportDiagnos
       }
       let offset = 0;
       do {
-        const page = await project.provider.query({ kind: 'test', offset, limit: 100 });
+        checkCancellation();
+        const page = await project.provider.query({ kind: 'test', offset, limit: 100 }, token);
+        checkCancellation();
         for (const entity of page.items) add(entity);
         offset = page.nextOffset;
       } while (offset !== null);
     }
+    checkCancellation();
     const open = openFolderIds(), current = roots.filter(root => {
       const {project,snapshot} = bindings.get(root);
       return open.has(root.id) && workspace.project(project.folder) === project && project.provider.snapshot === snapshot;

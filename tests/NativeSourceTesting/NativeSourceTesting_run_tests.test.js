@@ -387,6 +387,42 @@ test('cancellation while preparation waits in the native source queue skips test
  assert.equal(h.testRuns[0].filter(row=>row.name==='end').length,1);assert.equal(h.registered.workspace.executing,false);
 });
 
+test('stopping a cold test run cancels its in-flight discovery page and preserves the test tree', async () => {
+ const stop = cancellation();
+ let completeFirstPage;
+ const h = host((command, request, f) => {
+  if (command === 'cancel') return { passed: true, code: 0, cancelled: true };
+  if (command !== 'source.semantic.query') return;
+  const offset = request.offset;
+  const page = { passed: true, code: 0, body: { ...f.snapshot, items: [{ id: 'late-test-' + offset,
+   name: 'late', kind: 'method', testIdentity: { schema: 'Example', class: 'LateTest', method: 'late' + offset } }],
+   total: 2, offset, limit: 100, nextOffset: offset === 0 ? 1 : null } };
+  if (offset) return page;
+  return new Promise(resolve => { completeFirstPage = () => resolve(page); });
+ });
+ const testing = h.registered.testing, controller = testing.controller;
+ h.vscode.window.withProgress = async (_options, task) => task({}, stop.token);
+ await controller.refreshHandler();
+ const root = controller.items.get(h.folder.uri.toString());
+ assert.match(root.description, /Run to discover/);
+ const pending = testing.run({ include: [root] }, stop.token);
+ for (let i = 0; i < 40 && !completeFirstPage; i++) await turn();
+ assert.equal(typeof completeFirstPage, 'function');
+ stop.cancel();
+ completeFirstPage();
+ await pending;
+ const queries = h.requests.filter(row => row.command === 'source.semantic.query');
+ const cancel = h.requests.find(row => row.command === 'cancel');
+ assert.deepEqual(queries.map(row => row.body.offset), [0], 'Stop must prevent fetching the next page');
+ assert.equal(cancel?.body.operationId, queries[0].id);
+ assert.equal(cancel?.client, queries[0].client);
+ assert.equal(controller.items.get(root.id), root);
+ assert.equal(root.children.size, 0);
+ assert.ok(!h.requests.some(row => row.command === 'test'));
+ assert.deepEqual(h.testRuns[0].map(event => event.name), ['skipped', 'end']);
+ assert.equal(stop.listeners.size, 0);
+});
+
 test('a genuine native preparation error retains original code and test errors',async()=>{
  let failing=false;const native={passed:false,code:6295,report:{error:'Original native preparation failure'}},stop=cancellation();
  const h=host(command=>{if(failing&&command==='source.semantic.prepare'){stop.cancel();return native;}});
