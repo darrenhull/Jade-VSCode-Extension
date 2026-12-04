@@ -51,10 +51,15 @@ function* directCalls(member, include) {
 function* findDirectSavedCalls(text, member, name) {
   if (!member.text.includes(name)) return;
   for (const call of directCalls(member, candidate => candidate === name)) {
-    const start = rawSavedMethodOffset(text, member, call.start);
-    const end = rawSavedMethodOffset(text, member, call.end);
-    if (start !== undefined && end !== undefined && text.slice(start, end) === call.name) yield { start, end };
+    const range = rawSavedCallRange(text, member, call);
+    if (range) yield range;
   }
+}
+
+function rawSavedCallRange(text, member, call) {
+  const start = rawSavedMethodOffset(text, member, call.start);
+  const end = rawSavedMethodOffset(text, member, call.end);
+  if (start !== undefined && end !== undefined && text.slice(start, end) === call.name) return { start, end };
 }
 
 function plainClass(snapshot) {
@@ -80,4 +85,4 @@ async function resolveSavedDirectCall(snapshot, called, isCurrent, cache) {
   if (targetRange) return { ...targetRange, origin };
 }
 
-module.exports = { canReadDirectCalls, directCalls, findDirectSavedCalls, plainClass, resolveSavedDirectCall, savedMethodDeclaration };
+module.exports = { canReadDirectCalls, directCalls, findDirectSavedCalls, plainClass, rawSavedCallRange, resolveSavedDirectCall, savedMethodDeclaration };

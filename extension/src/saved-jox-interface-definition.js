@@ -2,7 +2,7 @@
 
 const { lexSource, parseParameters } = require('./source-lex');
 const { identifier, readClass, readSavedFile, readSuperschema } = require('./selected-jox-class');
-const { savedMethodDeclaration } = require('./saved-jox-direct-calls');
+const { canReadDirectCalls, rawSavedCallRange, savedMethodDeclaration } = require('./saved-jox-direct-calls');
 
 function receiverType(code, member, receiver, offset) {
   const header = /^\s*([A-Za-z_]\w*)\s*\(([^)]*)\)[^;]*;/.exec(code);
@@ -27,40 +27,56 @@ function receiverType(code, member, receiver, offset) {
   if (bindings.length === 1 && bindings[0].name === receiver && identifier(bindings[0].type)) return bindings[0].type;
 }
 
-async function visibleType(snapshot, name, isCurrent) {
+async function visibleType(snapshot, name, isCurrent, cache) {
   const visited = new Set();
   let schema = snapshot.schema;
   while (schema && isCurrent()) {
     if (visited.has(schema) || visited.size >= 255) return;
     visited.add(schema);
-    const type = await readClass(snapshot.directory, { schema, name });
+    const type = await readClass(snapshot.directory, { schema, name }, { cache });
     if (type || !isCurrent()) return type;
-    schema = (await readSavedFile(snapshot.directory, [schema + '.jox'], {},
+    schema = (await readSavedFile(snapshot.directory, [schema + '.jox'], { cache },
       source => ({ parent: readSuperschema(source, schema) })))?.parent;
   }
 }
 
-async function savedJoxInterfaceDefinition(snapshot, member, position, isCurrent) {
+function* interfaceCalls(member, include) {
+  if (!canReadDirectCalls(member)) return;
   const { code } = lexSource(member.text);
   for (const match of code.matchAll(/(?<![\p{L}\p{N}_$])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(/dgu)) {
     const [start, end] = match.indices[2];
-    if (position < start || position >= end) continue;
+    if (!include(match[2], start, end)) continue;
     if (/[.:@]\s*$/.test(code.slice(0, match.index)) ||
-        member.text.slice(match.index, match.index + match[0].length) !== match[0]) return;
-    const name = receiverType(code, member, match[1], match.index);
-    if (!name) return;
-    const origin = await visibleType(snapshot, name, isCurrent);
-    if (!isCurrent() || origin?.tag !== 'JadeInterface') return;
-
-    const methods = origin.members.filter(method => method.name.toLowerCase() === match[2].toLowerCase());
-    if (methods.length !== 1 || methods[0].tag !== 'JadeInterfaceMethod' ||
-        methods[0].kind !== 'method' || methods[0].name !== match[2]) return;
-    const [method] = methods;
-    if (method.access === 'private' || origin.schema !== snapshot.schema &&
-        ['subschemaHidden', 'systemOnly', 'unpublished'].includes(method.subAccess)) return;
-    const declaration = savedMethodDeclaration(origin.text, method);
-    if (declaration) return { ...declaration, origin };
+        member.text.slice(match.index, match.index + match[0].length) !== match[0]) continue;
+    const type = receiverType(code, member, match[1], match.index);
+    if (type) yield { type, name: match[2], start, end };
   }
 }
 
-module.exports = { savedJoxInterfaceDefinition };
+async function resolveSavedInterfaceCall(snapshot, call, isCurrent, cache) {
+  const origin = await visibleType(snapshot, call.type, isCurrent, cache);
+  if (!isCurrent() || origin?.tag !== 'JadeInterface') return;
+  const methods = origin.members.filter(method => method.name.toLowerCase() === call.name.toLowerCase());
+  if (methods.length !== 1 || methods[0].tag !== 'JadeInterfaceMethod' ||
+      methods[0].kind !== 'method' || methods[0].name !== call.name) return;
+  const [method] = methods;
+  if (method.access === 'private' || origin.schema !== snapshot.schema &&
+      ['subschemaHidden', 'systemOnly', 'unpublished'].includes(method.subAccess)) return;
+  const declaration = savedMethodDeclaration(origin.text, method);
+  if (declaration) return { ...declaration, origin };
+}
+
+async function savedJoxInterfaceDefinition(snapshot, member, position, isCurrent) {
+  for (const call of interfaceCalls(member, (_name, start, end) => start <= position && position < end))
+    return resolveSavedInterfaceCall(snapshot, call, isCurrent);
+}
+
+function* findSavedInterfaceCalls(text, member, name) {
+  if (!member.text.includes(name)) return;
+  for (const call of interfaceCalls(member, candidate => candidate === name)) {
+    const range = rawSavedCallRange(text, member, call);
+    if (range) yield { ...range, type: call.type, name: call.name };
+  }
+}
+
+module.exports = { findSavedInterfaceCalls, resolveSavedInterfaceCall, savedJoxInterfaceDefinition };

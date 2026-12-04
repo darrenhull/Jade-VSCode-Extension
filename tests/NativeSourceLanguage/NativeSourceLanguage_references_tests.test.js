@@ -41,7 +41,7 @@ async function fixture(t) {
     offsetAt: position => position, positionAt: position => position };
   const position = text.indexOf('name="work"') + 'name="'.length;
   const target = await savedJoxMethodDefinition(project, document, position, () => true);
-  return { document, position, project, target };
+  return { document, position, project, target, save };
 }
 
 test('references return only confirmed local and inherited callers for the exact declaration', async t => {
@@ -53,8 +53,7 @@ test('references return only confirmed local and inherited callers for the exact
   assert.match(result.reason, /typed or dynamic/i);
 });
 
-test('the normal References provider and inline action navigate confirmed saved locations', async t => {
-  const { document, position, project } = await fixture(t);
+function editorNavigation(project) {
   let provider;
   const notices = [], opened = [];
   const vscode = {
@@ -82,6 +81,12 @@ test('the normal References provider and inline action navigate confirmed saved 
     projectForUri: () => project, ensurePrepared: () => assert.fail('References must not prepare the whole project')
   });
   assert.ok(provider, 'Saved JOX must register standard Find All References');
+  return { language, provider, notices, opened, vscode };
+}
+
+test('the normal References provider and inline action navigate confirmed saved locations', async t => {
+  const { document, position, project } = await fixture(t);
+  const { language, provider, notices, opened, vscode } = editorNavigation(project);
   const results = await provider.provideReferences(document, position, { includeDeclaration: false });
   assert.equal(results.length, 3);
   assert.match(notices.at(-1), /typed or dynamic/i);
@@ -105,4 +110,39 @@ test('references optionally include the exact declaration and cancel stale searc
   const cancelled = await findSavedJoxReferences(project, target, { isCurrent: () => ++checks < 4 });
   assert.equal(cancelled.cancelled, true);
   assert.deepEqual(cancelled.locations, []);
+});
+
+test('interface references agree from a typed call and its exact saved declaration', async t => {
+  const { project, save } = await fixture(t);
+  const interfaceText = '<JadeInterface name="IWorker"><JadeInterfaceMethod name="work"/></JadeInterface>';
+  const declarationFile = await save('Exact/types/IWorker.jox', interfaceText);
+  await save('Other/types/IWorker.jox', interfaceText);
+  const caller = (name, signature, body) => '<Class name="' + name + '"><JadeMethod name="caller"><source><![CDATA[' +
+    'caller(' + signature + ');' + body + ']]></source></JadeMethod></Class>';
+  const calls = caller('UsesWorker', 'worker: IWorker',
+    '\r\nvars\r\n  local: IWorker;\r\nbegin\r\n  worker.work();\r\n  local.work();\r\n  object.worker.work();\r\n  object.work();\r\nend;');
+  const callerFile = await save('Child/types/UsesWorker.jox', calls);
+  await save('Other/types/UsesWorker.jox', calls);
+  await save('Child/types/Qualified.jox', caller('Qualified', 'worker: Other::IWorker', ' begin worker.work(); end;'));
+  await save('Child/types/Ambiguous.jox', caller('Ambiguous', 'worker: IWorker', ' vars worker: IWorker; begin worker.work(); end;'));
+  const document = (file, text) => ({ uri: { scheme: 'file', fsPath: file }, version: 1, getText: () => text,
+    offsetAt: position => position, positionAt: position => position });
+  const callerDocument = document(callerFile, calls);
+  const callPosition = calls.indexOf('worker.work()') + 'worker.'.length;
+  for (const target of [
+    await savedJoxMethodDefinition(project, document(declarationFile, interfaceText), interfaceText.indexOf('name="work"') + 6, () => true),
+    await savedJoxMethodDefinition(project, callerDocument, callPosition, () => true)
+  ]) {
+    const result = await findSavedJoxReferences(project, target);
+    assert.deepEqual(result.locations.map(item => [item.origin.file, item.range.start.line, item.range.start.character]),
+      [[callerFile, 4, 9], [callerFile, 5, 8]]);
+    assert.equal(result.incomplete, true);
+    assert.match(result.reason, /dynamic/i);
+  }
+  const { language, provider, opened } = editorNavigation(project);
+  const results = await provider.provideReferences(callerDocument, callPosition, { includeDeclaration: true });
+  assert.deepEqual(results.map(result => result.uri.fsPath), [callerFile, callerFile, declarationFile]);
+  await language.navigateSavedMethod('references', { document: callerDocument, position: callPosition, project });
+  assert.equal(opened[0].target.uri.fsPath, callerFile);
+  assert.deepEqual(opened[0].options.selection, results[0].range);
 });
