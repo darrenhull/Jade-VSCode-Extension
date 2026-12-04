@@ -33,6 +33,54 @@ async function fixture(t) {
   return { project, target, write, link };
 }
 
+test('finds concrete saved reimplementations through the exact superclass chain', async t => {
+  const f = await fixture(t);
+  const method = (header, settings = '') =>
+    `<JadeMethod name="work">${settings}<source>${header};${header.endsWith(' abstract') ? '' : ' begin end;'}</source></JadeMethod>`;
+  const writeClass = (schema, name, base, body) => f.write(`${schema}/types/${name}`,
+    `<Class name="${name}">${base ? `<superclass name="${base}"/>` : ''}${body}</Class>`);
+  const signature = 'work(key: Integer; enabled: Boolean): Integer protected';
+  const protectedAccess = '<access>protected</access>';
+  await writeClass('Contracts', 'Base', '', method(signature + ' abstract', protectedAccess + '<abstract/>'));
+  await writeClass('Foreign', 'Base', '', method(signature, protectedAccess));
+  await writeClass('Foreign', 'Other', 'Base', method(signature, protectedAccess));
+  await writeClass('Jobs', 'Mid', 'Base', method(signature + ' abstract', protectedAccess + '<abstract/>'));
+  await writeClass('Jobs', 'One', 'Mid', method(signature, protectedAccess));
+  await writeClass('Jobs', 'Two', 'Contracts::Base', method(signature, protectedAccess));
+  await writeClass('Jobs', 'Inherited', 'One', '');
+  const origin = await loadSelectedJoxClass(f.project.provider.root, {}, { schema: 'Contracts', name: 'Base' });
+  const target = { origin, start: origin.text.indexOf('"work"') + 1 };
+  const found = await findSavedJoxImplementations(f.project, target);
+  assert.equal(found.incomplete, false);
+  assert.deepEqual(found.locations.map(item => item.origin.name), ['One', 'Two']);
+  for (const location of found.locations)
+    assert.equal((await fs.readFile(location.origin.file, 'utf8')).slice(location.start, location.end), 'work');
+
+  await writeClass('Jobs', 'WrongSignature', 'Base', method('work(): Integer protected', protectedAccess));
+  await writeClass('Jobs', 'Unverified', 'UnknownBase', method(signature, protectedAccess));
+  await writeClass('Jobs', 'Private', 'Base', method('work(key: Integer; enabled: Boolean): Integer', '<access>private</access>'));
+  await writeClass('Jobs', 'Final', 'Base', method(signature + ' final', protectedAccess + '<final/>'));
+  await writeClass('Jobs', 'CannotOverride', 'Final', method(signature, protectedAccess));
+  await f.write('Jobs/types/Ambiguous', '<Class name="Ambiguous"><superclass name="Final"/>' +
+    `<superclass name="Base"/>${method(signature, protectedAccess)}</Class>`);
+  const partial = await findSavedJoxImplementations(f.project, target);
+  assert.equal(partial.incomplete, true);
+  assert.deepEqual(partial.locations.map(item => item.origin.name), ['Final', 'One', 'Two']);
+});
+
+test('local-only superclass methods are eligible within their schema and excluded across schemas', async t => {
+  const f = await fixture(t);
+  const method = '<JadeMethod name="work"><source>work(); begin end;</source></JadeMethod>';
+  await f.write('Contracts/types/Base', '<Class name="Base"><JadeMethod name="work">' +
+    '<subAccess>hidden</subAccess><source>work() subschemaHidden; begin end;</source></JadeMethod></Class>');
+  await f.write('Contracts/types/Local', `<Class name="Local"><superclass name="Base"/>${method}</Class>`);
+  await f.write('Jobs/types/Shadows', `<Class name="Shadows"><superclass name="Base"/>${method}</Class>`);
+  const origin = await loadSelectedJoxClass(f.project.provider.root, {}, { schema: 'Contracts', name: 'Base' });
+  const found = await findSavedJoxImplementations(f.project, { origin, start: origin.text.indexOf('"work"') + 1 });
+  assert.equal(found.incomplete, true);
+  assert.deepEqual(found.locations.map(item => item.origin.name), ['Local']);
+});
+
 test('returns renamed explicit maps, including exported package bindings, and filters unrelated same-name types', async t => {
   const f = await fixture(t);
   await f.link('Jobs', 'Scheduler', 'runJob', 'IJob::execute');
@@ -74,6 +122,7 @@ test('standard and inline Go to Implementation share the saved declaration and e
   await f.link('Jobs', 'Scheduler', 'runJob', 'IJob::execute');
   await f.link('Client', 'UnknownPackage', 'execute', 'Missing::IJob::execute');
   const notices = [], opened = [];
+  let changeOnOpen = false;
   let implementation;
   const vscode = {
     languages: {
@@ -91,8 +140,10 @@ test('standard and inline Go to Implementation share the saved declaration and e
     Uri: { file: fsPath => ({ scheme: 'file', fsPath }) },
     ViewColumn: { Beside: -2 },
     workspace: { textDocuments: [], async openTextDocument(uri) {
-      const text = await fs.readFile(uri.fsPath, 'utf8');
-      return { uri, getText: range => text.split(/\r?\n/)[range.start.line].slice(range.start.character, range.end.character) };
+      let text = await fs.readFile(uri.fsPath, 'utf8');
+      if (changeOnOpen) text += '\n';
+      return { uri, getText: range => range ?
+        text.split(/\r?\n/)[range.start.line].slice(range.start.character, range.end.character) : text };
     } },
     window: { setStatusBarMessage: value => notices.push(value),
       showTextDocument: async (document, options) => opened.push({ document, options }) }
@@ -106,6 +157,9 @@ test('standard and inline Go to Implementation share the saved declaration and e
   assert.match(notices.at(-1), /could not be verified/);
   await language.navigateSavedMethod('implementation', { document, position: f.target.start, project: f.project });
   assert.deepEqual(opened[0].options.selection, locations[0].range);
+  changeOnOpen = true;
+  await language.navigateSavedMethod('implementation', { document, position: f.target.start, project: f.project });
+  assert.equal(opened.length, 1);
   document.isDirty = true;
   assert.deepEqual(await implementation.provideImplementation(document, f.target.start), []);
   assert.equal(opened.length, 1);

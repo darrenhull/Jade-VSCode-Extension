@@ -1,10 +1,15 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const sax = require('../vendor/sax');
-const { identifier, readClass, readSavedFile, readSuperschema, savedSchemaDirectory } = require('./selected-jox-class');
+const { identifier, loadSavedSuperclasses, readClass, readSavedFile, readSuperschema, savedSchemaDirectory } =
+  require('./selected-jox-class');
 const { scanSavedJoxTypes, savedJoxLocation } = require('./saved-jox-navigation-search');
+const { lexSource } = require('./source-lex');
 
 const MAX_RESULTS = 250;
+const MAX_METHOD_HEADER = 16 * 1024;
+const PRIMITIVE_TYPE = /^(?:Binary|Boolean|Byte|Character|Date|Decimal|Integer|Integer64|Real|String|Time|TimeStamp)$/i;
 
 function reference(value, count) {
   if (typeof value !== 'string') return;
@@ -52,6 +57,68 @@ function declaration(snapshot, member) {
   }
 }
 
+function confirmedLocation(snapshot, location) {
+  return { ...location, sourceHash: createHash('sha256').update(snapshot.text).digest('hex') };
+}
+
+function directTags(xml, include = () => true) {
+  const parser = sax.parser(true);
+  const tags = [];
+  let depth = 0;
+  parser.ondoctype = () => { throw Error('DOCTYPE is not supported in saved JOX.'); };
+  parser.onerror = error => { throw error; };
+  parser.onopentag = ({ name }) => { if (depth++ === 1 && include(name)) tags.push(name); };
+  parser.onclosetag = () => { --depth; };
+  parser.write(xml).close();
+  return tags;
+}
+
+function instanceMethod(snapshot, member) {
+  if (snapshot.tag !== 'Class' || member.tag !== 'JadeMethod' || member.kind !== 'method' ||
+      !member.sourceStyle || /^(?:create|delete)$/i.test(member.name) ||
+      (member.access && !/^(?:public|protected)$/i.test(member.access)) ||
+      (member.subAccess && member.subAccess !== 'subschemaHidden')) return;
+  const tags = new Set(directTags(snapshot.text.slice(member.start, member.end)));
+  if (['methodInvocation', 'condition', 'controlMethod', 'partitionMethod', 'subschemaCopyFinal']
+    .some(tag => tags.has(tag))) return;
+  // Resolve only primitive signatures. User type names need a separate schema-qualified binding.
+  const { code, excluded } = lexSource(member.text.slice(0, MAX_METHOD_HEADER));
+  const header = /^\s*(\w+)\s*\(([^()]*)\)\s*(?::\s*(\w+)(\[\d+\])?\s*)?([\w\s]*);/.exec(code);
+  if (!header || header[1] !== member.name || (header[3] && !PRIMITIVE_TYPE.test(header[3]))) return;
+  if (excluded.some(range => range.start < header[0].length && range.kind !== 'comment')) return;
+  const flags = new Set(header[5].trim().toLowerCase().split(/\s+/).filter(Boolean));
+  if ([...flags].some(flag => !['abstract', 'final', 'protected', 'subschemafinal', 'subschemahidden', 'updating'].includes(flag)))
+    return;
+  const parameters = [];
+  for (const group of header[2].trim() ? header[2].split(';') : []) {
+    const parameter = /^\s*([a-z_]\w*(?:\s*,\s*[a-z_]\w*)*)\s*:\s*(\w+)(\[\d+\])?(?:\s+(constant|input|io|output))?\s*$/i.exec(group);
+    if (!parameter || !PRIMITIVE_TYPE.test(parameter[2])) return;
+    const type = (parameter[2] + (parameter[3] || '')).toLowerCase();
+    const usage = parameter[4]?.toLowerCase() || 'constant';
+    parameters.push(...parameter[1].split(',').map(() => [type, usage]));
+  }
+  const access = flags.has('protected') || member.access?.toLowerCase() === 'protected' ? 'protected' : 'public';
+  const abstract = flags.has('abstract') || tags.has('abstract');
+  if (!abstract && !/^\s*(?:constants|vars|begin)\b/i.test(code.slice(header[0].length))) return;
+  return {
+    signature: JSON.stringify([parameters, header[3]?.toLowerCase(), header[4], access, flags.has('updating') || tags.has('updating')]),
+    abstract,
+    final: flags.has('final') || tags.has('final'),
+    localOnly: flags.has('subschemafinal') || flags.has('subschemahidden') ||
+      tags.has('subschemaFinal') || member.subAccess === 'subschemaHidden'
+  };
+}
+
+function sameClass(left, right) {
+  return left && left.schema === right.schema && left.name === right.name && left.file === right.file;
+}
+
+function matchingMethods(type, name) {
+  const folded = name.toLowerCase();
+  return type.members.filter(member => (member.kind === 'method' || member.kind === 'typeMethod') &&
+    member.name.toLowerCase() === folded);
+}
+
 async function findSavedJoxImplementations(project, target, { token, isCurrent = () => true } = {}) {
   const cancelled = () => token?.isCancellationRequested || !isCurrent();
   const cancelledResult = { locations: [], incomplete: true, cancelled: true };
@@ -59,23 +126,83 @@ async function findSavedJoxImplementations(project, target, { token, isCurrent =
   if (cancelled()) return cancelledResult;
   const { provider } = project;
   if (!identifier(target?.origin?.schema) || !identifier(target?.origin?.name))
-    return empty('A saved interface method declaration is required.');
+    return empty('A saved method declaration is required.');
   const directory = await savedSchemaDirectory(provider.root, provider.config);
   const origin = await readClass(directory, target.origin);
   if (cancelled()) return cancelledResult;
-  if (!origin || origin.tag !== 'JadeInterface' || origin.file !== target.origin.file ||
+  if (!origin || origin.file !== target.origin.file ||
       (target.origin.text !== undefined && origin.text !== target.origin.text))
-    return empty('Saved direct interface mappings are available for interface method declarations.');
-  const wanted = origin.members.find(member => member.tag === 'JadeInterfaceMethod' &&
+    return empty('The saved method declaration could not be verified.');
+  const interfaceMode = origin.tag === 'JadeInterface';
+  const wanted = origin.members.find(member => member.tag === (interfaceMode ? 'JadeInterfaceMethod' : 'JadeMethod') &&
     declaration(origin, member)?.start === target.start);
-  if (!wanted) return empty('The saved interface method declaration could not be verified.');
+  if (!wanted) return empty('The saved method declaration could not be verified.');
+  const base = interfaceMode ? undefined : instanceMethod(origin, wanted);
+  if (!interfaceMode && (!base || matchingMethods(origin, wanted.name).length !== 1))
+    return empty('The saved method signature or visibility could not be verified for override discovery.');
+  if (base?.final) return { locations: [], incomplete: false };
 
   const locations = [], parents = new Map(), resolved = new Map(), packages = new Map();
+  const classTags = type => directTags(type.text, tag => tag === 'superclass' || tag === 'subAccess');
+  const originTags = base && classTags(origin);
   let incomplete = false;
   async function parent(schema) {
     if (!parents.has(schema)) parents.set(schema, (await readSavedFile(directory, [schema + '.jox'], {},
       source => ({ name: readSuperschema(source, schema) })))?.name);
     return parents.get(schema);
+  }
+  async function isVisibleAncestor(schema, ancestor, stopped) {
+    const seen = new Set();
+    while (schema && !stopped() && !seen.has(schema) && seen.size < 255) {
+      if (schema === ancestor) return true;
+      seen.add(schema);
+      schema = await parent(schema);
+    }
+    return false;
+  }
+  async function classOverride(type, stopped) {
+    if (sameClass(type, origin)) return;
+    const candidates = matchingMethods(type, wanted.name);
+    if (candidates.length === 0) return;
+    const path = await loadSavedSuperclasses(type, [], undefined, {
+      stopAt: ancestor => stopped() || sameClass(ancestor, origin)
+    });
+    if (stopped()) return;
+    const found = path.classes.at(-1);
+    if (!sameClass(found, origin)) {
+      if (path.unavailable && !['Object', 'RootSchema::Object'].includes(path.unavailable)) incomplete = true;
+      return;
+    }
+    if (found.text !== origin.text) { incomplete = true; return; }
+    let precedingClass = origin, precedingTags = originTags;
+    let precedingType = origin, precedingMethod = base;
+    for (const descendant of [...path.classes.slice(0, -1).reverse(), type]) {
+      if (stopped()) return;
+      const tags = classTags(descendant);
+      const crossesSchema = descendant.schema !== precedingClass.schema;
+      if (descendant.tag !== 'Class' || tags.filter(tag => tag === 'superclass').length !== 1 ||
+          (crossesSchema && (precedingTags.includes('subAccess') ||
+            !await isVisibleAncestor(descendant.schema, precedingClass.schema, stopped)))) {
+        incomplete = true;
+        return;
+      }
+      precedingClass = descendant;
+      precedingTags = tags;
+      const members = matchingMethods(descendant, wanted.name);
+      if (members.length === 0) continue;
+      const method = members.length === 1 && instanceMethod(descendant, members[0]);
+      if (!method || method.signature !== base.signature || precedingMethod.final ||
+          (precedingMethod.localOnly && descendant.schema !== precedingType.schema)) {
+        incomplete = true;
+        return;
+      }
+      precedingType = descendant;
+      precedingMethod = method;
+    }
+    if (precedingMethod.abstract) return;
+    const location = declaration(type, candidates[0]);
+    if (location) locations.push(confirmedLocation(type, location));
+    else incomplete = true;
   }
   async function packageAt(schema, name) {
     const key = schema + '::' + name;
@@ -112,6 +239,7 @@ async function findSavedJoxImplementations(project, target, { token, isCurrent =
     stop: () => cancelled() || locations.length >= MAX_RESULTS,
     async visit(type, stopped) {
       if (type.tag === 'JadeInterface' || type.tag === 'PrimType') return;
+      if (!interfaceMode) return classOverride(type, stopped);
       const matches = [];
       for (const member of type.members) {
         if (stopped()) return;
@@ -130,14 +258,15 @@ async function findSavedJoxImplementations(project, target, { token, isCurrent =
           break;
         }
       }
-      if (matches.length === 1) locations.push(matches[0]);
+      if (matches.length === 1) locations.push(confirmedLocation(type, matches[0]));
       if (matches.length > 1) incomplete = true;
     }
   });
   if (cancelled()) return cancelledResult;
   incomplete ||= scan.incomplete;
   locations.sort((a, b) => a.origin.file.localeCompare(b.origin.file) || a.start - b.start);
-  return { locations, incomplete, ...(incomplete && { reason: 'Some saved interface mappings could not be verified or exceeded the search limits.' }) };
+  const feature = interfaceMode ? 'interface mappings' : 'class overrides';
+  return { locations, incomplete, ...(incomplete && { reason: `Some saved ${feature} could not be verified or exceeded the search limits.` }) };
 }
 
 module.exports = { findSavedJoxImplementations };
