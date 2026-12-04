@@ -25,3 +25,6 @@ button.primary{background:var(--vscode-button-background);color:var(--vscode-but
 .jade-syntax-comment { color: var(--vscode-descriptionForeground, var(--vscode-editor-foreground)); }
 .jade-syntax-number { color: var(--vscode-debugTokenExpression-number, var(--vscode-symbolIcon-numberForeground)); }
 .jade-syntax-type { color: var(--vscode-symbolIcon-classForeground, var(--vscode-editor-foreground)); }
+#method-navigation { margin: 8px 0; }
+#method-navigation summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
+#method-navigation > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

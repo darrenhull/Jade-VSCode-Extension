@@ -192,6 +192,29 @@ function parseClass(text, file, { schema, name }, directory) {
   return { file, directory, schema, name, superclass, members, start: root.start, end: root.bodyStart, text };
 }
 
+function rawSavedMethodOffset(rawDocument, member, offset) {
+  const { sourceStyle, sourceStart, sourceEnd, text } = member;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length || !Number.isSafeInteger(sourceStart) ||
+      !Number.isSafeInteger(sourceEnd) || sourceEnd < sourceStart || sourceEnd > rawDocument.length) return;
+  const raw = rawDocument.slice(sourceStart, sourceEnd);
+  if (sourceStyle === 'cdata') return raw.slice(9, -3) === text ? sourceStart + 9 + offset : undefined;
+  if (sourceStyle !== 'escaped') return;
+  let shift = 0;
+  for (const entity of raw.matchAll(/&([^;]+);/gu)) {
+    const rawStart = entity.index, decodedStart = rawStart - shift;
+    if (offset <= decodedStart) break;
+    const name = entity[1].toLowerCase();
+    const length = name.startsWith('#x') ? (Number.parseInt(name.slice(2), 16) > 0xffff ? 2 : 1) :
+      name.startsWith('#') ? (Number.parseInt(name.slice(1), 10) > 0xffff ? 2 : 1) :
+      (sax.ENTITIES[entity[1]] || sax.ENTITIES[name])?.length;
+    if (!length) return;
+    if (offset < decodedStart + length) return sourceStart + rawStart;
+    shift += entity[0].length - length;
+  }
+  const position = sourceStart + offset + shift;
+  return position <= sourceEnd ? position : undefined;
+}
+
 async function readClass(directory, target, reads) {
   return readSavedFile(directory, [target.schema, 'types', target.name + '.jox'], reads,
     source => parseClass(source.text, source.file, target, directory));
@@ -393,4 +416,4 @@ async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
   }
 }
 
-module.exports = { parseClass, listSavedJoxSchemas, listSavedJoxTests, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };
+module.exports = { parseClass, rawSavedMethodOffset, listSavedJoxSchemas, listSavedJoxTests, createSavedClassCache, locateSelectedJoxClass, loadSelectedJoxClass, loadSavedSuperclasses };

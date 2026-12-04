@@ -71,6 +71,7 @@
       const readOnly=native || value?.available!==true || value?.readOnly===true;
       byId("native-editor-guide").hidden=!native || value?.readOnly===true || value?.available!==true;
       byId("copilot-edit").hidden=value?.canEditWithCopilot !== true;
+      byId("method-navigation").hidden=readOnly || value?.canNavigate !== true;
       if(!copilotPanel.hidden&&copilotVersion!==value?.version){send({command:"copilotCancel"});resetCopilot();}
       copilotVersion=value?.version;
       byId("method-editor").hidden=readOnly;
@@ -152,6 +153,14 @@
     byId("search").maxLength=256;
     byId("search").addEventListener("input",()=>{const query=byId("search").value.slice(0,256);pendingQuery=query;clearTimeout(searchTimer);searchTimer=setTimeout(()=>send({command:"search",query}),120);});
     byId("kind").addEventListener("change",filters);byId("inherited").addEventListener("change",filters);
+    const navigation=byId("method-navigation");
+    navigation.addEventListener("click",event=>{
+      const action=event.target.closest("button[data-navigation]")?.dataset.navigation;
+      if(!action)return;
+      navigation.open=false;
+      editor?.focus?.();
+      editor?.navigate?.(action);
+    });
     byId("overview").addEventListener("click",()=>select(""));byId("back").addEventListener("click",()=>send({command:"backToClasses"}));byId("original").addEventListener("click",()=>send({command:"openOriginal"}));byId("native-editor-focus").addEventListener("click",()=>send({command:"openOriginal"}));byId("copilot-edit").addEventListener("click",()=>{copilotPanel.hidden=false;copilotPrompt.focus();});byId("instances").addEventListener("click",()=>send({command:"instances"}));
     byId("save-document").addEventListener("click",async()=>{if(saveMode==="saving"||saveMode==="flushing")return;saveMode="flushing";updateSaveView();const uri=snapshot?.document?.uri;try{await editor?.flush?.();send({command:"editorSave",uri});}catch(error){saveMode="error";notice(error.message || "The current file was not saved. Your edits remain available.");updateSaveView();}});
     byId("previous").addEventListener("click",()=>send({command:"page",offset:Math.max(0,(snapshot?.state?.offset || 0)-100)}));byId("next").addEventListener("click",()=>send({command:"page",offset:(snapshot?.state?.offset || 0)+100}));
