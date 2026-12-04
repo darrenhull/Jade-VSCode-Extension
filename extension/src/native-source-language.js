@@ -1,5 +1,11 @@
 'use strict';
+const path = require('node:path');
 const { savedJoxMethodDefinition } = require('./saved-jox-method-definition');
+
+function savedPosition(text, offset) {
+  const lines = text.slice(0, offset).split(/\r\n|\r|\n/);
+  return { line: lines.length - 1, character: lines.at(-1).length };
+}
 
 function registerNativeSourceLanguage(vscode, context, workspace) {
   const selector = { language: 'jade-nz', scheme: 'jade-source' };
@@ -10,6 +16,8 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
     (point.line > value.start.line || point.line === value.start.line && point.character >= value.start.character) &&
     (point.line < value.end.line || point.line === value.end.line && point.character < value.end.character);
   const notice = message => vscode.window.setStatusBarMessage?.(message, 7000);
+  const openedFile = uri => vscode.workspace?.textDocuments?.find(value => value.uri.scheme === 'file' &&
+    path.relative(value.uri.fsPath, uri.fsPath) === '');
 
   async function savedDefinition(document, position, token, project, isCurrent) {
     const version = document.version;
@@ -20,11 +28,22 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
       return;
     }
     try {
-      const exact = await savedJoxMethodDefinition(project || workspace.projectForUri(document.uri), document, document.offsetAt(position));
+      const exact = await savedJoxMethodDefinition(project || workspace.projectForUri(document.uri), document, document.offsetAt(position), current);
       if (!current() || document.isDirty) return;
-      if (exact) return new vscode.Location(document.uri,
-        new vscode.Range(document.positionAt(exact.start), document.positionAt(exact.end)));
-      notice('Jade could not confirm a declaration here. Saved JOX can resolve direct self calls to methods declared in this file.');
+      if (exact) {
+        const local = path.relative(document.uri.fsPath, exact.origin.file) === '';
+        if (local) return { location: new vscode.Location(document.uri,
+          new vscode.Range(document.positionAt(exact.start), document.positionAt(exact.end))) };
+        const uri = vscode.Uri.file(exact.origin.file);
+        const opened = openedFile(uri);
+        if (opened && (opened.isDirty || opened.getText() !== exact.origin.text)) {
+          notice('The declaring JOX editor has unsaved or stale text. Its saved method position could not be confirmed.');
+          return;
+        }
+        return { location: new vscode.Location(uri, new vscode.Range(
+          savedPosition(exact.origin.text, exact.start), savedPosition(exact.origin.text, exact.end))), targetText: exact.origin.text };
+      }
+      notice('Jade could not confirm a declaration here in the saved class or its saved ancestors.');
     } catch (error) {
       if (current()) notice('Jade could not confirm the saved JOX declaration. ' + error.message);
     }
@@ -40,16 +59,28 @@ function registerNativeSourceLanguage(vscode, context, workspace) {
     if (action === 'references' || action === 'implementation') return unavailable(action);
     if (action !== 'definition') return;
     const version = document.version;
-    const location = await savedDefinition(document, position, undefined, project, isCurrent);
-    if (!location || document.isClosed || document.isDirty || document.version !== version || isCurrent && !isCurrent()) return;
-    const visible = vscode.window.visibleTextEditors?.find(editor => editor.document === document);
-    await vscode.window.showTextDocument(document, {
+    const current = () => !document.isClosed && !document.isDirty && document.version === version && (!isCurrent || isCurrent());
+    const result = await savedDefinition(document, position, undefined, project, isCurrent);
+    if (!result || !current()) return;
+    const { location, targetText } = result;
+    const target = targetText === undefined ? document : openedFile(location.uri) || await vscode.workspace.openTextDocument(location.uri);
+    if (!current()) return;
+    if (target.isDirty || targetText !== undefined && target.getText() !== targetText) {
+      notice('The declaring JOX editor changed before Jade could open the declaration.');
+      return;
+    }
+    const visible = vscode.window.visibleTextEditors?.find(editor => editor.document === target);
+    await vscode.window.showTextDocument(target, {
       selection: location.range, viewColumn: visible?.viewColumn ?? vscode.ViewColumn.Beside
     });
   }
 
   context.subscriptions.push(
-    vscode.languages.registerDefinitionProvider(savedSelector, { provideDefinition: savedDefinition }),
+    vscode.languages.registerDefinitionProvider(savedSelector, {
+      async provideDefinition(document, position, token) {
+        return (await savedDefinition(document, position, token))?.location;
+      }
+    }),
     vscode.languages.registerCompletionItemProvider(selector, {
       provideCompletionItems(document) {
         const native = binding(document);

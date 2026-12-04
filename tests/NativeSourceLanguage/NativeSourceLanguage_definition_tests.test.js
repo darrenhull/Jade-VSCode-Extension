@@ -44,6 +44,11 @@ async function fixture(t, text = source) {
     Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
     Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
     ViewColumn: { Beside: -2 },
+    Uri: { file: fsPath => ({ scheme: 'file', fsPath }) },
+    workspace: { textDocuments: [], async openTextDocument(uri) {
+      const text = await fs.readFile(uri.fsPath, 'utf8');
+      return { uri, getText: () => text };
+    } },
     window: { setStatusBarMessage: message => { messages.push(message); },
       showTextDocument: async (document, options) => opened.push({ document, options }) }
   };
@@ -53,7 +58,7 @@ async function fixture(t, text = source) {
   });
   const raw = providers.find(({ selector }) => selector.language === 'jade-jox' && selector.scheme === 'file');
   assert.ok(raw, 'Raw .jox must have a Definition provider');
-  return { file, raw: raw.provider, document, navigation, messages, opened, project };
+  return { file, raw: raw.provider, document, navigation, messages, opened, project, vscode };
 }
 
 test('raw JOX Definition opens the same schema-qualified saved declaration from self or its own header', async t => {
@@ -103,4 +108,52 @@ test('raw JOX Definition leaves a stale or cancellation-invalidated editor intac
   document.version++;
   assert.equal(await pending, undefined);
   assert.equal(await raw.provideDefinition(document, offset, { isCancellationRequested: true }), undefined);
+});
+
+test('unqualified local calls resolve only when the lexical scope does not conflict', async t => {
+  const text = source.replace('  self.act();', '  act();');
+  const { raw, document } = await fixture(t, text);
+  const selection = await raw.provideDefinition(document, text.indexOf('  act();') + 2);
+  assert.equal(selection.range.start, text.lastIndexOf('name="act"') + 'name="'.length);
+  for (const [before, after] of [['start();', 'start(act: Integer);'],
+    ['start();', 'start();\nvars\n  item, act : Integer;']]) {
+    const shadowed = text.replace(before, after);
+    const other = await fixture(t, shadowed);
+    assert.equal(await other.raw.provideDefinition(other.document, shadowed.indexOf('  act();') + 2), undefined);
+  }
+});
+
+test('inherited definition follows the saved schema and class chain in the normal and inline editors', async t => {
+  const text = source.replace('<Class name="Widget">', '<Class name="Widget"><superclass name="Base"/>')
+    .replace('  self.inherited();', '  self.inherited();\n  inherited();\n  self.hidden();');
+  const { raw, document, navigation, project, opened, vscode } = await fixture(t, text);
+  const directory = path.join(project.provider.root, 'schemas');
+  const save = async (relative, body) => {
+    const filename = path.join(directory, relative);
+    await fs.mkdir(path.dirname(filename), { recursive: true });
+    await fs.writeFile(filename, body);
+    return filename;
+  };
+  await save('ExactSchema.jox', '<Schema name="ExactSchema"><superschema name="ParentSchema"/></Schema>');
+  await save('Elsewhere/types/Base.jox', '<Class name="Base"><JadeMethod name="inherited"/></Class>');
+  const base = await save('ParentSchema/types/Base.jox', '<Class name="Base"><superclass name="ParentSchema::Original"/></Class>');
+  const filename = await save('ParentSchema/types/Original.jox', '<Class name="Original">\r\n' +
+    '  <JadeMethod name="inherited"/>\r\n  <JadeMethod name="hidden"><subAccess>hidden</subAccess></JadeMethod>\r\n</Class>');
+  const expected = { start: { line: 1, character: 20 }, end: { line: 1, character: 29 } };
+  for (const call of ['self.inherited();', '  inherited();']) {
+    const position = text.indexOf(call) + call.indexOf('inherited');
+    const location = await raw.provideDefinition(document, position);
+    assert.equal(location.uri.fsPath, filename);
+    assert.deepEqual({ ...location.range }, expected);
+    await navigation.navigateSavedMethod('definition', { document, position, project, isCurrent: () => true });
+    assert.deepEqual(opened.at(-1).document.uri, location.uri);
+    assert.deepEqual(opened.at(-1).options, { selection: location.range, viewColumn: -2 });
+  }
+  assert.equal(await raw.provideDefinition(document, text.indexOf('self.hidden()') + 'self.'.length), undefined);
+  vscode.workspace.textDocuments.push({ uri: vscode.Uri.file(filename), isDirty: true });
+  assert.equal(await raw.provideDefinition(document, text.indexOf('self.inherited()') + 'self.'.length), undefined);
+  await fs.writeFile(base, '<Class name="Base"><superclass name="ParentSchema::Original"/><JadeMethod name="inherited"/></Class>');
+  await fs.writeFile(filename, 'unreadable farther ancestor');
+  const override = await raw.provideDefinition(document, text.indexOf('self.inherited()') + 'self.'.length);
+  assert.equal(override.uri.fsPath, base, 'Definition stops at the nearest declaration');
 });

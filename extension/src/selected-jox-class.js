@@ -347,7 +347,7 @@ function readSuperschema({ file, text }, schema) {
   return parent;
 }
 
-async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
+async function loadSavedSuperclasses(snapshot, workingClasses = [], cache, { stopAt } = {}) {
   const keyOf = ({ schema, name }) => schema + '::' + name;
   const workingIndex = new Map(workingClasses.map((type, index) => [keyOf(type), index]));
   for (const [index, type] of workingClasses.entries()) {
@@ -412,6 +412,7 @@ async function loadSavedSuperclasses(snapshot, workingClasses = [], cache) {
     if (classes.length >= MAX_ANCESTORS) throw Error('The saved JOX class inheritance depth exceeded its limit.');
     checkLimit(parent.text);
     classes.push(parent);
+    if (stopAt?.(parent)) return { classes, observed };
     current = parent;
   }
 }
