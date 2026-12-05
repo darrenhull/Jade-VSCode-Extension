@@ -1,3 +1,10 @@
+# 0.23.22 - Navigate JOX and compare Jade test profiles
+
+- Go to Definition, Find All References, and Go to Implementation work on saved JOX methods from the VS Code editor and Class Workspace.
+- Save a test profile as a baseline and compare a later run by call count, self elapsed time, and inclusive elapsed time. Open a method from the comparison to inspect its source.
+- Press Ctrl+I in a writable Class Workspace method to review Copilot's added and removed lines before applying or discarding the proposal. Applied changes stay unsaved until you save the JOX file.
+- Use the bundled Jade Language, Mermaid, and draw.io skills in VS Code Copilot Chat. Class Workspace and Scratch Pad code editing include Jade language guidance directly.
+
 # 0.23.21 - Edit saved Jade methods inline
 
 - Edit saved JOX methods directly in Class Workspace. Ask Copilot for a change and review it before applying it.
