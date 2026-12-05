@@ -12,7 +12,8 @@ const { registerNativeClassWorkspaces } = require('../../extension/src/native-cl
 
 for (const style of ['escaped', 'cdata']) test(`inline method definition maps live ${style} source in the declaring JOX document`, async t => {
   const temp = await fs.realpath(os.tmpdir());
-  const root = await fs.mkdtemp(path.join(temp, '0.23.21-inline-method-navigation-'));
+  const { version } = require('../../extension/package.json');
+  const root = await fs.mkdtemp(path.join(temp, version + '-inline-method-navigation-'));
   t.after(async () => {
     assert.equal(path.dirname(await fs.realpath(root)), temp);
     await fs.rm(root, { recursive: true, force: true });
@@ -52,9 +53,25 @@ for (const style of ['escaped', 'cdata']) test(`inline method definition maps li
   await classes.openWorkingClass(project, { schema: 'Ledger', name: 'Widget' }, { member: { name: 'run', kind: 'method', inherited } });
   const panel = f.panels.at(-1);
   await panel.receive({ command: 'ready' });
+  const listeners = new Set();
+  panel.onDidChangeViewState = listener => {
+    listeners.add(listener);
+    return { dispose: () => listeners.delete(listener) };
+  };
+  const activate = () => {
+    panel.active = true;
+    for (const listener of [...listeners]) listener({ webviewPanel: panel });
+  };
   const request = { command: 'editorNavigate', action: 'definition', uri: document.uri.toString(), version: document.version,
     owner, member: 'run', kind: 'method', offset: source.indexOf('doWork') };
-  await panel.receive(request);
+  panel.visible = true;
+  panel.active = false;
+  const navigation = panel.receive(request);
+  assert.equal(calls.length, 0);
+  assert.equal(listeners.size, 1, 'A click can reach the webview before VS Code reports the pane active');
+  activate();
+  await navigation;
+  assert.equal(listeners.size, 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].action, 'definition');
   assert.equal(calls[0].document, document);
@@ -66,6 +83,35 @@ for (const style of ['escaped', 'cdata']) test(`inline method definition maps li
   await panel.receive(request);
   assert.equal(calls.length, 1);
   assert.match(panel.sent.at(-1).message, /changed.*navigate/i);
+
+  panel.active = false;
+  const currentRequest = { ...request, version: document.version };
+  const first = panel.receive(currentRequest);
+  const last = panel.receive({ ...currentRequest, offset: request.offset + 1 });
+  assert.equal(listeners.size, 1, 'Only the newest request may wait for focus');
+  activate();
+  await Promise.all([first, last]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].position.offset, text.indexOf('doWork') + 1);
+
+  panel.active = false;
+  const pending = panel.receive(currentRequest);
+  document.version++;
+  activate();
+  await pending;
+  assert.equal(calls.length, 2, 'An edited document invalidates the waiting request');
+  assert.equal(listeners.size, 0);
+
+  panel.active = false;
+  const hiddenRequest = { ...currentRequest, version: document.version };
+  const hidden = panel.receive(hiddenRequest);
+  panel.visible = false;
+  for (const listener of [...listeners]) listener({ webviewPanel: panel });
+  await hidden;
+  await panel.receive(hiddenRequest);
+  activate();
+  assert.equal(calls.length, 2, 'A hidden pane cannot start or retain an activation wait');
+  assert.equal(listeners.size, 0);
   assert.equal(document.isDirty, true);
   assert.equal(f.requests.length, 0);
 });

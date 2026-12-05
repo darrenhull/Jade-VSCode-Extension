@@ -5,6 +5,7 @@ const { createClassWorkspaces } = require('./class-workspace');
 const { identifier, parseClass, rawSavedMethodOffset, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
 const { loadWorkingClassHierarchy, loadWorkingDeclaringIdentity } = require('./working-class-hierarchy');
 const MAX_CACHED_CLASSES = 24, MAX_CACHED_BYTES = 64 * 1024 * 1024;
+const NAVIGATION_ACTIVATION_MS = 300;
 const catalogueSavedClassTags = new Set(['Class', 'CollClass', 'GUIClass', 'ExceptionClass',
   'JadeWebServicesClass', 'JadeWebServiceConsumerClass', 'JadeWebServiceProviderClass', 'JadeWebServiceSoapHeaderClass']);
 const groupNames = { property: 'Properties', reference: 'References', method: 'Methods', typeMethod: 'Type methods', constant: 'Constants', key: 'Collection keys', base: 'Inheritance' };
@@ -365,7 +366,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       throw Error('The selected saved JOX does not match this Working project.');
     pending.delete(uri);
     if (explicitlyOpened) await rememberAlias(row);
-    let view, activeSource;
+    let view, activeSource, finishActivation, navigationRevision = 0;
     const entryFor = id => inheritedDeclarations(row.saved.snapshot, row.saved.visibleAncestors || [])
       .find(entry => entry.member.id === id);
     const originIsCurrent = ({ member, origin }) => member.inherited
@@ -411,17 +412,43 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       const live = source && liveMember(source);
       return live?.sourceStyle && ['method', 'typeMethod'].includes(live.kind) && live.text.length <= 262144 ? live : undefined;
     }
+    function cancelNavigation() {
+      ++navigationRevision;
+      finishActivation?.(false);
+    }
+    function waitForActivation() {
+      if (!panel.visible || !panel.onDidChangeViewState) return false;
+      // The click reaches the webview before the editor group reports it active.
+      return new Promise(resolve => {
+        const finish = active => {
+          clearTimeout(timer);
+          listener.dispose();
+          finishActivation = undefined;
+          resolve(active);
+        };
+        const timer = setTimeout(() => finish(false), NAVIGATION_ACTIVATION_MS);
+        const listener = panel.onDidChangeViewState(({ webviewPanel }) => {
+          if (webviewPanel.active || !webviewPanel.visible) finish(webviewPanel.active);
+        });
+        finishActivation = finish;
+      });
+    }
     async function navigateMember(member, request, selectionIsCurrent) {
+      cancelNavigation();
+      const navigation = navigationRevision;
       const source = sourceFor(member.id), target = source?.document;
       const live = editableMember(source);
-      if (!selectionIsCurrent() || !panel.active || !live || target.uri.toString() !== request.uri || target.version !== request.version ||
+      if (!selectionIsCurrent() || !live || target.uri.toString() !== request.uri || target.version !== request.version ||
           live.owner !== request.owner || live.name !== request.member || live.kind !== request.kind)
         throw Error('The selected source changed. Select the call again to navigate.');
+      const isCurrent = () => navigation === navigationRevision && selectionIsCurrent() && panel.active &&
+        sourceFor(member.id) === source && target.version === request.version;
+      if (!panel.active && !await waitForActivation()) return;
+      if (!isCurrent()) return;
       const offset = rawSavedMethodOffset(target.getText(), live, request.offset);
       if (offset === undefined) throw Error('This position could not be matched to the saved JOX source.');
       if (!options.navigateSavedMethod) throw Error('Method navigation is unavailable for this source.');
-      const isCurrent = () => selectionIsCurrent() && panel.active && sourceFor(member.id) === source && target.version === request.version;
-      if (isCurrent()) await options.navigateSavedMethod(request.action, { document: target, project: row.project,
+      await options.navigateSavedMethod(request.action, { document: target, project: row.project,
         position: target.positionAt(offset), isCurrent });
     }
     async function editMember(member, edit, isCurrent) {
@@ -477,6 +504,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     async function openMember(id, isCurrent) {
       const entry = entryFor(id);
       if (!entry || !isCurrent()) return;
+      cancelNavigation();
       const file = entry.origin.file && vscode.Uri.file(entry.origin.file);
       let target;
       if (file && !entry.member.system && !entry.member.workingOnly) {
@@ -514,6 +542,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     } });
     let revision = 0, disposed = false;
     const reload = async () => {
+      cancelNavigation();
       const current = ++revision;
       try {
         const { snapshot, query } = await resolveSavedSelection(row.project, row.saved.target, row.saved.cache,
@@ -544,6 +573,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     });
     const edited = vscode.workspace.onDidChangeTextDocument?.(({ document: changed, contentChanges }) => {
       if (disposed || currentDocument() !== changed) return;
+      cancelNavigation();
       const activeEdit = savedDocumentStates.get(changed)?.activeEdit;
       if (activeEdit?.panel === panel && changed.version === activeEdit.version + 1 && contentChanges?.length === 1) {
         const [{ rangeOffset, rangeLength, text }] = contentChanges;
@@ -554,6 +584,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     });
     panel.onDidDispose(() => {
       disposed = true;
+      cancelNavigation();
       saved?.dispose();
       edited?.dispose();
       if (views.get(uri)?.view === view) views.delete(uri);
