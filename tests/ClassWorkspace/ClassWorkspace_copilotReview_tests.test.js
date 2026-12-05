@@ -32,6 +32,131 @@ test('Ctrl+I belongs only to the focused writable inline method', () => {
     assert.equal(ui.ownsInlineCopilotShortcut({ ...event, ...different }, editor), false);
 });
 
+function mountedCopilot() {
+  const ids = new Map(), received = new Map(), sent = [], waiters = [];
+  let acknowledged = false;
+  const document = {
+    getElementById(id) {
+      if (!ids.has(id)) ids.set(id, new Element());
+      return ids.get(id);
+    },
+    createElement: () => new Element(),
+    addEventListener() {}
+  };
+  class Element {
+    children = [];
+    dataset = {};
+    attributes = new Map();
+    handlers = new Map();
+    classList = { add() {}, remove() {}, toggle() {} };
+    style = { setProperty() {} };
+    append(...children) { this.children.push(...children); }
+    prepend(child) { this.children.unshift(child); }
+    insertBefore(child) { this.append(child); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    addEventListener(name, handler) { this.handlers.set(name, handler); }
+    querySelectorAll() { return this.children.flatMap(child =>
+      child.attributes.get('role') === 'treeitem' ? [child] : child.querySelectorAll());
+    }
+    focus() { document.activeElement = this; }
+    click() { return this.handlers.get('click')(); }
+  }
+  ui.mount(document, {
+    getState: () => ({}), setState() {},
+    postMessage: message => {
+      if (message.command === 'copilotPrompt') assert.equal(acknowledged, true);
+      sent.push(message);
+    }
+  }, {
+    addEventListener: (name, handler) => received.set(name, handler),
+    jadeMethodEditor: { mount: () => ({
+      hasPending: () => !acknowledged,
+      flush: () => acknowledged ? Promise.resolve() : new Promise((resolve, reject) => waiters.push({ resolve, reject })),
+      update(value) {
+        if (value.version !== 2) return;
+        acknowledged = true;
+        for (const waiter of waiters.splice(0)) waiter.resolve();
+      }
+    }) }
+  });
+  const send = data => received.get('message')({ data });
+  const items = ['run', 'wait'].map(id => ({ id, name: id, kind: 'method', editableSource: true }));
+  send({ command: 'workspace', snapshot: { state: { selectedId: 'run' }, groups: [{ label: 'Methods', items }] } });
+  const snapshot = { available: true, canEditWithCopilot: true, uri: 'file:///Model.jox', owner: 'Model', member: 'run', kind: 'method', version: 1 };
+  send({ command: 'editorSnapshot', snapshot });
+  const panel = ids.get('editor-region').children.find(child => child.attributes.get('aria-label') === 'Inline Copilot');
+  const [prompt, , , actions] = panel.children;
+  const [submit, apply, close] = actions.children;
+  const open = () => ids.get('copilot-edit').click();
+  open();
+  prompt.value = 'Add a return value';
+  return { panel, prompt, submit, apply, close, open, send,
+    messages: () => sent.filter(message => message.command !== 'ready'),
+    acknowledge: () => send({ command: 'editorSnapshot', snapshot: { ...snapshot, version: 2 } }),
+    fail: () => { for (const waiter of waiters.splice(0)) waiter.reject(Error('Conflicting draft')); },
+    switchMember: () => ids.get('member-tree').querySelectorAll().find(child => child.dataset.memberId === 'wait').click() };
+}
+
+test('staying on the method sends one Copilot prompt after the editor acknowledges it', async () => {
+  const view = mountedCopilot();
+  const pending = view.submit.click();
+  await view.submit.click();
+  assert.deepEqual(view.messages(), []);
+  view.acknowledge();
+  await pending;
+  assert.deepEqual(view.messages(), [{ command: 'copilotPrompt', prompt: 'Add a return value', requestId: 1 }]);
+  view.send({ command: 'copilotResult', requestId: 1, before: 'run();', text: 'run();\nreturn 1;' });
+  assert.equal(view.apply.hidden, false);
+  view.apply.click();
+  assert.deepEqual(view.messages().at(-1), { command: 'copilotApply', requestId: 1 });
+  view.send({ command: 'copilotApplied', requestId: 1 });
+  assert.equal(view.panel.hidden, true);
+});
+
+test('closing the pane before acknowledgment drops the prompt and ignores late results', async () => {
+  const view = mountedCopilot();
+  const pending = view.submit.click();
+  view.close.click();
+  view.acknowledge();
+  await pending;
+  view.send({ command: 'copilotResult', requestId: 1, before: 'run();', text: 'run();\nreturn 1;' });
+  assert.equal(view.panel.hidden, true);
+  assert.deepEqual(view.messages(), [{ command: 'copilotCancel' }]);
+});
+
+test('switching methods cancels the queued prompt immediately and waits for the draft acknowledgment', async () => {
+  const view = mountedCopilot();
+  const pending = view.submit.click();
+  const switching = view.switchMember();
+  const closedWhileWaiting = view.panel.hidden;
+  view.open();
+  const reopenedWhileWaiting = !view.panel.hidden;
+  const beforeAck = view.messages();
+  view.acknowledge();
+  await Promise.all([pending, switching]);
+  assert.equal(closedWhileWaiting, true);
+  assert.equal(reopenedWhileWaiting, false);
+  assert.deepEqual(beforeAck, [{ command: 'copilotCancel' }]);
+  assert.deepEqual(view.messages(), [{ command: 'copilotCancel' }, { command: 'select', id: 'wait' }]);
+});
+
+test('a failed selection flush leaves the current method available for a new Copilot request', async () => {
+  const view = mountedCopilot();
+  const pending = view.submit.click();
+  const switching = view.switchMember();
+  view.fail();
+  await Promise.all([pending, switching]);
+  assert.deepEqual(view.messages(), [{ command: 'copilotCancel' }]);
+  view.open();
+  assert.equal(view.panel.hidden, false);
+  view.prompt.value = 'Retry the current method';
+  const retry = view.submit.click();
+  view.acknowledge();
+  await retry;
+  assert.deepEqual(view.messages().at(-1), { command: 'copilotPrompt', prompt: 'Retry the current method', requestId: 2 });
+});
+
 test('the host reviews the exact original and proposed method and protects its signature and request identity', async () => {
   const uri = 'file:///example/Model.jox';
   const doc = { version: 1, uri: { toString: () => uri }, isDirty: true, save: () => assert.fail('Apply must not save the file.') };

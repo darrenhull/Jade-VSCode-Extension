@@ -163,6 +163,76 @@ test('shipped activation uses one shared CLI and never loads legacy source index
   assert.ok(f.fileSystems.has('jade-source'));
   await exported.exports.deactivate(); assert.equal(disposed, true);
 });
+test('offline Object Explorer opens the exact saved class and resolves an inline unqualified call', async t => {
+  const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
+  const { pathToFileURL } = require('node:url');
+  const temp = await fs.realpath(os.tmpdir());
+  const { version } = require('../../extension/package.json');
+  const root = await fs.mkdtemp(path.join(temp, version + '-offline-object-explorer-'));
+  t.after(async () => {
+    assert.equal(path.dirname(await fs.realpath(root)), temp);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const classFile = path.join(root, 'schemas', 'Ledger', 'types', 'Widget.jox');
+  const body = 'run();\r\nbegin\r\n  if 1 < 2 then\r\n    calculate();\r\n  endif;\r\nend;';
+  const text = '<Class name="Widget"><JadeMethod name="run"><source>' + body.replace('<', '&lt;') +
+    '</source></JadeMethod><JadeMethod name="calculate"><source>calculate(); begin end;</source></JadeMethod></Class>';
+  await fs.mkdir(path.dirname(classFile), { recursive: true });
+  await fs.writeFile(classFile, text);
+  const f = setup({ reply(command, request) {
+    if (command !== 'source.semantic.query') return;
+    const items = request.kind === 'schema' ? [{ id: 'schema', kind: 'schema', name: 'Ledger' }]
+      : request.kind === 'type' ? [{ id: 'type', kind: 'class', nativeKind: 'Class', name: 'Widget',
+        qualifiedName: { schema: 'Ledger', type: 'Widget' }, flags: { editable: false, readOnly: true, inherited: false } }] : [];
+    return { passed: true, code: 0, body: { provider: 'jox', projectId: f.snapshot.projectId, generation: f.snapshot.generation,
+      items, total: items.length, offset: 0, limit: 100, nextOffset: null } };
+  } });
+  const uriFor = value => f.vscode.Uri.parse(pathToFileURL(value).href);
+  const folder = { name: 'Offline', uri: uriFor(root) };
+  f.snapshot.projectRoot = folder.uri.toString();
+  f.snapshot.sourceRoots = [folder.uri.toString()];
+  f.vscode.Uri.file = uriFor;
+  f.vscode.workspace.workspaceFolders = [folder];
+  f.vscode.workspace.getWorkspaceFolder = () => folder;
+  const document = { uri: uriFor(classFile), isDirty: false, version: 1, getText: () => text,
+    positionAt: value => value, offsetAt: value => value, eol: 2 };
+  f.vscode.workspace.openTextDocument = async uri => {
+    assert.equal(uri.toString(), document.uri.toString());
+    return document;
+  };
+  f.vscode.Location = class { constructor(uri, range) { Object.assign(this, { uri, range }); } };
+  f.vscode.EndOfLine = { CRLF: 2 };
+  let opened;
+  f.vscode.window.showTextDocument = async (target, options) => { opened = { target, options }; };
+  const registered = registerJoxWorkspace(f.vscode, f.context, { client: f.client, configFor: () => ({}) });
+  t.after(() => {
+    for (const panel of f.panels) panel.dispose();
+    registered.workspace.dispose();
+  });
+  const tree = f.trees.get('jadeNative.classes'), [project] = await tree.getChildren();
+  const [schema] = await tree.getChildren(project), [row] = await tree.getChildren(schema);
+  const { command, arguments: args } = tree.getTreeItem(row).command;
+  const nativeBefore = f.requests.length;
+  const result = await f.vscode.commands.executeCommand(command, ...args);
+  assert.equal(result.uri, document.uri.toString());
+  const panel = f.panels.at(-1);
+  await panel.receive({ command: 'ready' });
+  const snapshot = panel.sent.find(message => message.command === 'workspace')?.snapshot;
+  assert.ok(snapshot, panel.sent.at(-1)?.message);
+  assert.equal(snapshot.identity.qualifiedName, 'Ledger::Widget');
+  const run = snapshot.groups.flatMap(group => group.items).find(member => member.name === 'run');
+  await panel.receive({ command: 'select', id: run.id });
+  const editor = panel.sent.filter(message => message.command === 'editorSnapshot').at(-1)?.snapshot;
+  assert.ok(editor, panel.sent.at(-1)?.message);
+  assert.equal(editor.canNavigate, true);
+  assert.equal(editor.canEditWithCopilot, true);
+  await panel.receive({ command: 'editorNavigate', action: 'definition', uri: editor.uri, version: editor.version,
+    owner: editor.owner, member: editor.member, kind: editor.kind, offset: body.indexOf('calculate') });
+  const declaration = text.indexOf('name="calculate"') + 'name="'.length;
+  assert.equal(opened?.target, document);
+  assert.deepEqual(opened.options.selection.args, [declaration, declaration + 'calculate'.length]);
+  assert.equal(f.requests.length, nativeBefore);
+});
 test('native class row preserves existing menu context and opens actual Class Workspace renderer', async () => {
   const f = setup({ reply: (command, request) => {
     if (command === 'source.semantic.read') return { passed: true, code: 0, body: { ...structuredClone(f.document), entityId: request.entityId } };

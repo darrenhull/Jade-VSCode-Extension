@@ -1,3 +1,8 @@
+# 0.23.23 - Fix Class Workspace navigation and Copilot cancellation
+
+- Open a saved JOX class from Object Explorer and navigate inline even when the working database is disconnected.
+- Cancel a queued Copilot prompt when you switch methods before a pending edit finishes. If you stay on the same method, Copilot receives the acknowledged edit once.
+
 # 0.23.22 - Navigate JOX and compare Jade test profiles
 
 - Go to Definition, Find All References, and Go to Implementation work on saved JOX methods from the VS Code editor and Class Workspace.

@@ -130,7 +130,7 @@ function registerNativeSourceExplorer(vscode, context, workspace, classWorkspace
   };
   for (const id of ['jadeNative.showClassMember', 'jadeNative.previewClassMember', 'jadeNative.openOriginalSource'])
     context.subscriptions.push(vscode.commands.registerCommand(id, open));
-  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.openClassWorkspace', row => classWorkspaces.open(row)));
+  context.subscriptions.push(vscode.commands.registerCommand('jadeNative.openClassWorkspace', row => classWorkspaces.openCatalogueClass(row)));
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.connectWorkingObjectExplorer', folder =>
     inspector?.connectWorkingProject(folder.uri.fsPath)));
   context.subscriptions.push(vscode.commands.registerCommand('jadeNative.openWorkingObjectExplorerClass', async row => {
