@@ -1,3 +1,10 @@
+# Guarded release recovery (#190)
+
+- Exact candidate: the head of `codex/agent/guarded-extension-release-dispatch`. Use this head for CI and Codex review; Darren owns independent approval.
+- The release jobs remain main-only and depend on the tested VSIX and ancestry check. Manual runs are build-only unless the operator explicitly selects Publish.
+- Focused tests: release boundary, publisher and ancestry suites (13 passed). The new opt-in test failed against the previous workflow before the fix.
+- After review and merge, confirm the main commit includes #189, then run Build and release extension on main with Publish checked. Verify the stable v0.23.23 release, its VSIX and SHA256SUMS on GitHub.
+
 # Jade Tools 0.23.10 — direct Working setup capability hotfix
 
 - Fixes released 0.23.9 setup refusing the bundled CLI because it incorrectly required the legacy vendor-seed checkoutInitialization capability for existing Working mode.
