@@ -13,7 +13,8 @@ function registerJoxWorkspace(vscode, context, options) {
   const copilot = new ClassWorkspaceCopilot(vscode, { guidance: jadeLanguageGuidance(vscode, context.extensionUri) });
   const language = registerNativeSourceLanguage(vscode, context, workspace);
   const classWorkspaces = require('./native-class-workspaces').registerNativeClassWorkspaces(vscode, context, workspace, {
-    back: row => row.saved ? vscode.commands.executeCommand('jadeNative.classes.focus') : classCatalogue.show(),
+    back: row => row.saved && !row.saved.openedFromSourceCatalogue
+      ? vscode.commands.executeCommand('jadeNative.classes.focus') : classCatalogue.show(),
     instances: row => options.instances?.(row),
     suggestWithCopilot: request => copilot.suggest(request),
     navigateSavedMethod: language.navigateSavedMethod

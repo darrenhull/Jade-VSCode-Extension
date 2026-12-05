@@ -98,7 +98,7 @@
     copilotActions.append(copilotSubmit,copilotApply,copilotCancel);
     copilotPanel.append(copilotPrompt,copilotStatus,copilotPreview,copilotActions);byId("editor-region").insertBefore(copilotPanel,byId("method-editor"));
     let copilotSequence=0, copilotRequestId, copilotApplying=false, copilotFlushing=false;
-    let copilotEligible=false, copilotSource;
+    let copilotEligible=false, copilotSource, pendingMemberSwitches=0;
     function resetCopilot() {
       copilotPanel.hidden=true;
       copilotRequestId=undefined;
@@ -115,11 +115,12 @@
       copilotSubmit.disabled=false;
     }
     function closeCopilot() {
-      if (!copilotPanel.hidden) send({command:"copilotCancel"});
+      const wasOpen=!copilotPanel.hidden;
       resetCopilot();
+      if (wasOpen) send({command:"copilotCancel"});
     }
     function openCopilot() {
-      if (!copilotEligible) return;
+      if (!copilotEligible || pendingMemberSwitches) return;
       if (unappliedDraft) {
         notice("Resolve the unapplied member draft before editing with Copilot.");
         return;
@@ -210,7 +211,22 @@
       return native?{...value,readOnly:true}:value;
     }
     function closePicker() { pickerOpen=false;byId("member-rail").classList.remove("picker-open");byId("member-picker").setAttribute("aria-expanded","false"); }
-    async function select(id) {try{await editor?.flush?.();if(id!==selectedId)closeCopilot();send({command:"select",id});closePicker();}catch(error){notice(error.message || "Finish or resolve the current edit before changing members.");}}
+    async function select(id) {
+      const switching=id!==selectedId;
+      if (switching) pendingMemberSwitches++;
+      try {
+        // A queued Copilot submit can be waiting on the same editor flush.
+        if (switching) closeCopilot();
+        await editor?.flush?.();
+        if (id!==selectedId) closeCopilot();
+        send({command:"select",id});
+        closePicker();
+      } catch(error) {
+        notice(error.message || "Finish or resolve the current edit before changing members.");
+      } finally {
+        if (switching) pendingMemberSwitches--;
+      }
+    }
     function renderOverview() {
       const content=byId("overview-content");content.replaceChildren();
       const lead=node("p",snapshot.overview?.description || "Explore this class, inspect its members, or open its original source. Local saving, building and publishing are separate actions.","overview-lead");content.append(lead);

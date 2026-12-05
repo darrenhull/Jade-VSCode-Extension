@@ -2,9 +2,11 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createClassWorkspaces } = require('./class-workspace');
-const { parseClass, rawSavedMethodOffset, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
+const { identifier, parseClass, rawSavedMethodOffset, createSavedClassCache, loadSelectedJoxClass, loadSavedSuperclasses } = require('./selected-jox-class');
 const { loadWorkingClassHierarchy, loadWorkingDeclaringIdentity } = require('./working-class-hierarchy');
 const MAX_CACHED_CLASSES = 24, MAX_CACHED_BYTES = 64 * 1024 * 1024;
+const catalogueSavedClassTags = new Set(['Class', 'CollClass', 'GUIClass', 'ExceptionClass',
+  'JadeWebServicesClass', 'JadeWebServiceConsumerClass', 'JadeWebServiceProviderClass', 'JadeWebServiceSoapHeaderClass']);
 const groupNames = { property: 'Properties', reference: 'References', method: 'Methods', typeMethod: 'Type methods', constant: 'Constants', key: 'Collection keys', base: 'Inheritance' };
 
 function nativeMember(entity, owner = entity.qualifiedName?.type) {
@@ -250,7 +252,7 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
       throw error;
     }
   }
-  async function getSavedRow(project, target, { loadHierarchy, onChange, restoredOrigin } = {}) {
+  async function getSavedRow(project, target, { loadHierarchy, onChange, restoredOrigin, exactCatalogue = false } = {}) {
     const key = savedKey(project, target);
     let row = savedRows.get(key);
     const cache = row?.saved.cache ?? createSavedClassCache(), previous = row?.saved.loadHierarchy;
@@ -258,7 +260,21 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     const newWorking = (previous?.cacheKey ?? previous) !== (supplied?.cacheKey ?? supplied);
     const workingCache = newWorking ? {} : row?.saved.workingCache ?? {};
     restoredOrigin ??= row?.saved.restoredOrigin;
-    const { snapshot, query } = await resolveSavedSelection(project, target, cache, workingCache, supplied, restoredOrigin);
+    let selection;
+    if (exactCatalogue) {
+      let snapshot;
+      try { snapshot = await loadSaved(project, target, cache); }
+      catch (error) {
+        if (['JADE_SELECTED_SAVED_CLASS_MISSING', 'ENOENT', 'ENOTDIR'].includes(error.code) ||
+            ['ENOENT', 'ENOTDIR'].includes(error.cause?.code)) return undefined;
+        throw error;
+      }
+      if (!catalogueSavedClassTags.has(snapshot.tag)) return undefined;
+      selection = { snapshot, query: supplied };
+    } else {
+      selection = await resolveSavedSelection(project, target, cache, workingCache, supplied, restoredOrigin);
+    }
+    const { snapshot, query } = selection;
     if (!row || row.project !== project || row.file !== vscode.Uri.file(snapshot.file).toString()) {
       if (row && !views.has(row.file)) forgetSaved(row);
       row = savedRow(project, target, snapshot, cache, workingCache, query);
@@ -633,6 +649,27 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
   async function openWorkingClass(project, target, { loadHierarchy, member } = {}) {
     if (workspace.project(project.folder) !== project) throw Error('The selected Working project changed.');
     const row = await getSavedRow(project, target, { loadHierarchy });
+    return openSavedClassRow(row, member);
+  }
+  async function openCatalogueClass(input) {
+    const entity = input?.entity;
+    const schema = entity?.qualifiedName?.schema, name = entity?.qualifiedName?.type;
+    if (input?.kind !== 'entity' || typeof input.generation !== 'string' || entity?.kind !== 'class' ||
+        !identifier(schema) || !identifier(name) || entity.name !== name ||
+        entity.flags?.system || entity.flags?.inherited)
+      return open(input);
+    // The catalogue marks its projections read-only independently of the original JOX file.
+    const { project, generation } = input;
+    const verifySelection = () => {
+      if (workspace.project(project.folder) !== project || project.provider.binding().generation !== generation)
+        throw Error('The source catalogue changed. Refresh Classes before opening this class.');
+    };
+    verifySelection();
+    const row = await getSavedRow(project, { schema, name }, { exactCatalogue: true });
+    verifySelection();
+    return row ? openSavedClassRow(row, undefined, true) : open(input);
+  }
+  async function openSavedClassRow(row, member, openedFromSourceCatalogue = false) {
     let selection;
     if (member) {
       const match = (!member.id ? member : {});
@@ -646,17 +683,19 @@ function registerNativeClassWorkspaces(vscode, context, workspace, options = {})
     if (existing) {
       if (existing.row !== row)
         throw Error('This saved JOX file is open for another class context. Close its Class Workspace before opening this Working class.');
+      row.saved.openedFromSourceCatalogue = openedFromSourceCatalogue;
       existing.panel.reveal(existing.panel.viewColumn);
       await existing.reload();
       if (selection) await existing.view.select(selection.id, { includeInherited: selection.inherited });
       return { opened: true, reused: true, uri: row.file };
     }
     row.saved.initialMember = selection;
+    row.saved.openedFromSourceCatalogue = openedFromSourceCatalogue;
     pending.set(row.file, row);
     try { await vscode.commands.executeCommand('vscode.openWith', uri, 'jade.classWorkspace', { preview: false }); }
     catch (error) { pending.delete(row.file); delete row.saved.initialMember; throw error; }
     return { opened: true, uri: row.file };
   }
-  return { open, openWorkingClass, browseWorkingClassMembers, bindWorkingHierarchy: resolver => { workingHierarchy = resolver; }, provider, activeDocument:uri=>{const view=[...views.values()].find(value=>value.panel.active),selected=view?.currentDocument();return !uri||uri.toString()===view?.row.file||uri.toString()===selected?.uri.toString()?selected:undefined;}, refresh: project => Promise.all([...views.values()].filter(value => !project || value.row.project === project).map(value => value.view.refresh())) };
+  return { open, openCatalogueClass, openWorkingClass, browseWorkingClassMembers, bindWorkingHierarchy: resolver => { workingHierarchy = resolver; }, provider, activeDocument:uri=>{const view=[...views.values()].find(value=>value.panel.active),selected=view?.currentDocument();return !uri||uri.toString()===view?.row.file||uri.toString()===selected?.uri.toString()?selected:undefined;}, refresh: project => Promise.all([...views.values()].filter(value => !project || value.row.project === project).map(value => value.view.refresh())) };
 }
 module.exports = { createNativeClassWorkspaceModel, registerNativeClassWorkspaces };
