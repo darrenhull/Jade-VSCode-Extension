@@ -25,7 +25,7 @@ function registerReorganisationHints(vscode, context, working, read = readWorkin
     return item;
   };
   const unknown = () => diagnostic(new vscode.Range(0, 0, 0, 1),
-    'Reorganisation impact unknown. Check Saved Changes in the Jade Working Changes view.');
+    'Reorganisation impact unknown. Save or set aside your edits before running Check Saved Changes in the Jade Working Changes view.');
   const schedule = (entry, delay = 200) => {
     clearTimeout(entry.timer);
     entry.timer = setTimeout(() => { void update(entry); }, delay);

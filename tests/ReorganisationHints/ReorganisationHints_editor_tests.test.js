@@ -40,6 +40,7 @@ test('editor registrations compare locally, drop stale results and explain missi
   finish(makeClass('Boolean'));
   await sleep(250);
   assert.match(rows[0].message,/impact unknown/);
+  assert.match(rows[0].message,/Save or set aside your edits before running Check Saved Changes/);
   baseline = {checkoutRoot: folder.uri.fsPath, diffBaseCommit: '2'.repeat(40)};
   refresh();
   await sleep(250);
