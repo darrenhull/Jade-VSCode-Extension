@@ -23,7 +23,9 @@ function workingChangesStatus(result) {
     ...(expanded ? { paths, count, omitted } : proposal),
     ...(workingCommit && report.diffBaseCommit === workingCommit ? { diffBaseCommit: workingCommit } : {}),
     checkoutRoot: typeof report.checkoutRoot === 'string' && path.isAbsolute(report.checkoutRoot) ? report.checkoutRoot : undefined };
-  if (result.passed === true && typeof report.appliedWorkingChanges === 'boolean') return { ...commits, state: 'current' };
+  if (result.passed === true && typeof report.appliedWorkingChanges === 'boolean') return { ...commits, state: 'current',
+    ...(workingCommit && report.diffBaseCommit === workingCommit && typeof report.checkoutRoot === 'string' &&
+        path.isAbsolute(report.checkoutRoot) ? { diffBaseCommit: workingCommit, checkoutRoot: report.checkoutRoot } : {}) };
   if (report.reason === 'savedCheckoutNotApplied') return { ...commits, state: 'unlinked' };
   return { ...commits, state: result.passed ? 'unchecked' : 'unavailable' };
 }
@@ -51,7 +53,7 @@ function registerWorkingChangesView(vscode, context, workspace) {
       const project = workspace.project(folder);
       const result = explicit
         ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking saved Jade changes', cancellable: true },
-          (_progress, token) => workspace.applyWorkingChanges(project, { token, includeWorkingChanges: true }))
+          (_progress, token) => workspace.applyWorkingChanges(project, { token, includeWorkingChanges: true, baselinePreview: true }))
         : await project.provider.workingChangesStatus();
       entry.status = result?.cancelled ? earlier?.status : workingChangesStatus(result);
       entry.checked = result?.cancelled ? earlier?.checked : explicit;
@@ -122,6 +124,7 @@ function registerWorkingChangesView(vscode, context, workspace) {
       if (byFolder.get(key(folder)) === entry && result && !result.cancelled) {
         entry.status = workingChangesStatus(result);
         entry.checked = true;
+        entry.baselineInvalidated = false;
         events.fire();
       }
     }),
@@ -146,7 +149,25 @@ function registerWorkingChangesView(vscode, context, workspace) {
     if (changed) events.fire();
   });
   if (configChanged) context.subscriptions.push(configChanged);
-  return view;
+  return {
+    view,
+    onDidChangeBaseline: events.event,
+    baseline(folder) {
+      if (!current(folder)) return;
+      const entry = byFolder.get(key(folder));
+      const status = entry?.status;
+      if (entry?.checked && !entry.loading && !entry.baselineInvalidated && status?.diffBaseCommit && status.checkoutRoot)
+        return status;
+    },
+    invalidateBaseline() {
+      // In-flight checks cannot restore a pre-operation Working revision.
+      for (const [id, entry] of byFolder) {
+        if (!entry.loading && !entry.status?.diffBaseCommit) continue;
+        byFolder.set(id, { status: entry.status, checked: entry.checked, baselineInvalidated: true });
+      }
+      events.fire();
+    }
+  };
 }
 
 module.exports = { workingChangesStatus, registerWorkingChangesView };

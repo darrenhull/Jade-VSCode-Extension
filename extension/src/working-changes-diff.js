@@ -45,7 +45,7 @@ async function readSavedFile(root, relativePath) {
   } finally { await handle.close(); }
 }
 
-async function readDiff(folder, checkoutRoot, commit, relativePath, gitPath) {
+async function readWorkingRevisionFile(folder, checkoutRoot, commit, relativePath, gitPath) {
   if (!path.isAbsolute(checkoutRoot || '') || !path.isAbsolute(gitPath || '') ||
       !exactCommit(commit) || !displayPath(relativePath) || !/\.jox$/iu.test(relativePath))
     throw Error('No verified Git baseline is available for this path.');
@@ -59,10 +59,14 @@ async function readDiff(folder, checkoutRoot, commit, relativePath, gitPath) {
   const tree = (await run(['ls-tree', '-z', commit, '--', ':(literal)' + relativePath])).toString();
   const entry = /^100(?:644|755) blob ([a-f\d]{40})\t([^\0]+)\0$/u.exec(tree);
   if (tree && entry?.[2] !== relativePath) throw Error('This path has no regular file in the deployed Git revision.');
-  const saved = await readSavedFile(root, relativePath);
-  if (!entry && saved === undefined) throw Error('This path has no file in either revision.');
-  const deployed = entry ? decodeSourceBytes(await run(['cat-file', 'blob', entry[1]])) : '';
-  return [deployed, saved ?? ''];
+  return entry ? decodeSourceBytes(await run(['cat-file', 'blob', entry[1]])) : undefined;
+}
+
+async function readDiff(folder, checkoutRoot, commit, relativePath, gitPath) {
+  const deployed = await readWorkingRevisionFile(folder, checkoutRoot, commit, relativePath, gitPath);
+  const saved = await readSavedFile(await fs.realpath(folder.uri.fsPath), relativePath);
+  if (deployed === undefined && saved === undefined) throw Error('This path has no file in either revision.');
+  return [deployed ?? '', saved ?? ''];
 }
 
 function registerWorkingChangesDiff(vscode, context) {
@@ -100,4 +104,4 @@ function registerWorkingChangesDiff(vscode, context) {
   };
 }
 
-module.exports = { exactCommit, readDiff, registerWorkingChangesDiff };
+module.exports = { exactCommit, readDiff, readWorkingRevisionFile, registerWorkingChangesDiff };

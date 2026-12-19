@@ -228,9 +228,9 @@ function activate(context) {
     inspectionTarget:(config,target,output)=>nativeTests.inspectionTarget({user:'',password:'',...config},target,output),
     workingLocation:config=>nativeTests.workingLocation(config)
   });
-  source.workspace.beforeOperation=()=>objectExplorer.releaseForOperation();
+  source.workspace.beforeOperation=(baselinePreview)=>{if(!baselinePreview)source.workingChanges.invalidateBaseline();return objectExplorer.releaseForOperation();};
   source.classView.bindWorkingInspector(objectExplorer);
-  source.workspace.beforeSetup=retainedWorking=>require('./working-setup-preflight').releaseWorkingConsumers({inspector:objectExplorer,client:nativeTests,projects:source.workspace.projects.values(),retainedWorking});
+  source.workspace.beforeSetup=retainedWorking=>{source.workingChanges.invalidateBaseline();return require('./working-setup-preflight').releaseWorkingConsumers({inspector:objectExplorer,client:nativeTests,projects:source.workspace.projects.values(),retainedWorking});};
   const setup=require('./jox-project-setup').registerJoxProjectSetup(vscode,context,source.workspace,{client:nativeTests,configFor,detect:detectSettings});
   configFor=setup.configFor;
   void setup.onboarding.resume().catch(error=>vscode.window.showErrorMessage(error.message));

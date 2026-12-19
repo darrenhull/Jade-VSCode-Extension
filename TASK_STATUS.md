@@ -1,3 +1,8 @@
+# JOX editor reorganisation hints (#35, first slice)
+
+- Read-only information diagnostics in visible raw class JOX editors. Compare against the last explicitly checked Working Git revision; show unknown when exact evidence is unavailable. No Class Workspace, native impact prediction or publication changes.
+- Use the bot-created draft from the issue-35 agent branch. Verify the exact head, installed VSIX, required CI and Codex review before requesting Darren's independent review.
+
 # Guarded release recovery (#190)
 
 - Exact candidate: the head of `codex/agent/guarded-extension-release-dispatch`. Use this head for CI and Codex review; Darren owns independent approval.

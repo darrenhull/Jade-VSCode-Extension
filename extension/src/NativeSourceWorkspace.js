@@ -447,7 +447,8 @@ class NativeSourceWorkspace {
   }
 
   async applyWorkingChanges(project, options) {
-    return this.withExecution(project, { ...options, requireSavedEditors: true },
+    return this.withExecution(project, { ...options, requireSavedEditors: true,
+      baselinePreview: options?.baselinePreview === true && !options?.reviewWorkingChanges },
       () => project.provider.applyWorkingChanges(this.workingReview(project, options)));
   }
 
@@ -482,7 +483,7 @@ class NativeSourceWorkspace {
     try {
       await this.changing.get(project)?.promise;
       if (cancelled()) return cancellation();
-      await this.beforeOperation?.();
+      await this.beforeOperation?.(options?.baselinePreview === true);
       if (cancelled()) return cancellation();
       this.project(project.folder);
       if (options?.requireSavedEditors) this.assertWorkingApplySourcesClean(project);
