@@ -70,3 +70,9 @@ The GitHub preview includes the [Working hierarchy changes](https://github.com/d
 - **Database Objects** checks the selected instance's saved class path without starting whole-checkout source preparation. **Open class source** opens the corresponding saved file. For a class shown under a different schema, Object Explorer checks its exact declaring schema. When source is unavailable, the UI reports the paths it checked.
 
 See [native class search and paging tracking](https://github.com/darrenhull/Jade-VSCode-Extension/issues/15). Jade Tools is independent of Jade Software.
+
+### Reorganisation hints while editing JOX
+
+When a saved-changes check supplies a verified Working revision, Jade Tools can compare an unsaved `schemas/<schema>/types/<class>.jox` editor with that revision. An information marker identifies candidate reorganisation changes to the superclass or stored members (addition, removal, kind or declared type). Method-body changes don't trigger these hints. Save or revert to clear the editing indicators.
+
+If the checked revision or comparable declaration is unavailable, impact is unknown. Run **Check Saved Changes** in **Working Changes** before editing to refresh the comparison where supported. Hints describe differences against the last checked Working revision, not the current state of a live database. They do not predict every structural change or certify the impact on Source, and they never connect to or update a database while you type. This does not change publishing or Class Workspace.

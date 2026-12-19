@@ -129,10 +129,10 @@ async function readSavedFile(directory, relativeParts, { cache, observed } = {},
   }
 }
 
-function parseClass(text, file, { schema, name }, directory) {
+function parseClass(text, file, { schema, name }, directory, { declarations = false } = {}) {
   const parser = sax.parser(true, { trim: false, normalize: false });
   const stack = [], members = [], ids = new Set(), implementedInterfaces = [];
-  let root, superclass;
+  let root, superclass, superclassRange;
   parser.ondoctype = () => { throw Error('DOCTYPE is not supported in saved JOX.'); };
   parser.onerror = error => { throw error; };
   parser.onopentag = node => {
@@ -144,11 +144,19 @@ function parseClass(text, file, { schema, name }, directory) {
         throw Error('The saved JOX file does not declare ' + schema + '::' + name + '.');
       root = entry;
     } else if (depth === 1) {
-      if (tag === 'superclass') superclass = attributes.name;
+      if (tag === 'superclass') {
+        if (declarations && (superclassRange || !attributes.name)) throw Error('Invalid JOX superclass declaration.');
+        superclass = attributes.name;
+        superclassRange = { start: entry.start, end: entry.bodyStart };
+      }
       entry.kind = memberKinds.get(tag);
     } else if (depth === 2 && stack[1].kind) {
       const member = stack[1];
-      if (tag === 'type') member.type = attributes.name;
+      if (tag === 'type') {
+        if (declarations && ['property', 'reference'].includes(member.kind) &&
+            (member.type !== undefined || !attributes.name)) throw Error('Invalid JOX member type.');
+        member.type = attributes.name;
+      }
       if (tag === 'typeMethod') member.typeMethod = true;
     }
     if (depth === 2 && stack[1].tag === 'implementedInterfaces' &&
@@ -189,6 +197,7 @@ function parseClass(text, file, { schema, name }, directory) {
     members.push({ id, name: entry.name, kind, owner: name, schema, tag: entry.tag,
       interfaceImplements: entry.interfaceImplements ?? [],
       unitTestFlags: entry.unitTestFlags, access: entry.access, subAccess: entry.subAccess === 'hidden' ? 'subschemaHidden' : entry.subAccess, detail: [entry.type, entry.access].filter(Boolean).join(' · '),
+      ...(declarations ? { declaredType: entry.type, openingEnd: entry.bodyStart } : {}),
       start: entry.start, end, sourceStart: entry.sourceStart, sourceEnd: entry.sourceEnd, sourceStyle: entry.sourceStyle,
       text: entry.sourceStyle ? entry.text : entry.text || text.slice(entry.start, end) });
   };
@@ -199,7 +208,7 @@ function parseClass(text, file, { schema, name }, directory) {
     throw Error('Cannot read saved JOX ' + file + '. ' + cause.message, { cause });
   }
   return { file, directory, schema, name, superclass, tag: root.tag, implementedInterfaces, members,
-    start: root.start, end: root.bodyStart, text };
+    start: root.start, end: root.bodyStart, ...(declarations ? { superclassRange } : {}), text };
 }
 
 function rawSavedMethodOffset(rawDocument, member, offset) {

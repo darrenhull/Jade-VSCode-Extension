@@ -38,7 +38,8 @@ function registerJoxWorkspace(vscode, context, options) {
   workspace.reportError = error => output.appendLine(error.message);
   workspace.reportProgress = text => { output.show(true); output.appendLine(text); };
   const commands = require('./native-source-commands').registerNativeSourceCommands(vscode, context, workspace, testing, { reportDiagnostic });
-  require('./working-changes-view').registerWorkingChangesView(vscode, context, workspace);
+  const workingChanges = require('./working-changes-view').registerWorkingChangesView(vscode, context, workspace);
+  require('./reorganisation-editor-hints').registerReorganisationHints(vscode, context, workingChanges);
   require('./jox-workspace-sync').registerJoxWorkspaceSync(vscode, context, workspace);
   const workspaces = vscode.notebooks && require('./native-source-workspaces').registerNativeSourceWorkspaces(
     vscode, context, workspace, options.client, options.workingSchemaChoices);
@@ -52,6 +53,6 @@ function registerJoxWorkspace(vscode, context, options) {
       if (selected && binding.isCurrent()) return bindWorkingHierarchy(binding, selected);
     });
   };
-  return { workspace, classView: { ...classView, bindWorkingInspector, workspaces: classWorkspaces, catalogue: classCatalogue }, language, testing, workspaces, commands, nativeTests: options.client };
+  return { workspace, classView: { ...classView, bindWorkingInspector, workspaces: classWorkspaces, catalogue: classCatalogue }, language, testing, workspaces, commands, workingChanges, nativeTests: options.client };
 }
 module.exports = { registerJoxWorkspace };
